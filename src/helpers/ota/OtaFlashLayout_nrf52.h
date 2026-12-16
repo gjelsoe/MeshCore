@@ -10,10 +10,17 @@
 
 #include <stdint.h>
 
+#if defined(NRF52_PLATFORM)
+extern "C" uint32_t __isr_vector[];   // the app's vector table: the linker places it at the app's flash origin
+#endif
+
 namespace mesh {
 namespace ota {
 
-static const uint32_t MOTA_NRF52_APP_BASE   = 0x00026000u;  // S140 end (== CODE_REGION_1_START)
+// Nominal application base: the end of S140 v6 (RAK4631 and most boards). S140 v7 boards (T1000-E,
+// XIAO nRF52840, Wio Tracker L1, ...) link the app at 0x27000, so on the device use mota_nrf52_app_base()
+// below; this constant is the host/test value and the reference for the compile-time checks.
+static const uint32_t MOTA_NRF52_APP_BASE   = 0x00026000u;  // S140 v6 end (== CODE_REGION_1_START)
 // Staging ceiling: the lowest filesystem region above the app. RAK4631 companion builds use the
 // extrafs ldscript with ExtraFS at 0xD4000..0xED000 (and InternalFS at 0xED000), while the repeater
 // uses the default ldscript (InternalFS at 0xED000, 0xD4000..0xED000 free). 0xD4000 is the safe
@@ -42,6 +49,19 @@ static const uint32_t MOTA_NRF52_INPLACE_MEMORY = 0x00098000u;  // 608 KB (APP_B
 static const uint32_t MOTA_NRF52_BL_START = 0x000F4000u;
 static const uint32_t MOTA_NRF52_BL_END   = 0x000FE000u;
 
+// The running application's real start address. On the device it is where the linker put the vector table
+// (the board's ldscript: 0x26000 for S140 v6, 0x27000 for v7), which is also the base the OTAFIX bootloader
+// uses (DFU_BANK_0_REGION_START). 0 = not plausible: callers must then refuse to stage (fail closed).
+inline uint32_t mota_nrf52_app_base() {
+#if defined(NRF52_PLATFORM)
+  const uint32_t a = (uint32_t)(uintptr_t)__isr_vector;
+  if ((a % MOTA_NRF52_FLASH_PAGE) != 0 || a < 0x1000u || a >= MOTA_NRF52_STAGE_TOP) return 0;
+  return a;
+#else
+  return MOTA_NRF52_APP_BASE;
+#endif
+}
+
 // Compile-time layout-ordering invariants. If a constant above is edited inconsistently these fail the
 // BUILD rather than silently letting a stage/apply corrupt the filesystem (user prefs) or the app.
 static_assert((MOTA_NRF52_APP_BASE % MOTA_NRF52_FLASH_PAGE) == 0, "APP_BASE must be page-aligned");
@@ -63,8 +83,10 @@ static_assert(MOTA_NRF52_STAGE_TOP + MOTA_NRF52_FLASH_PAGE == MOTA_NRF52_FS_STAR
 // Returns false (and leaves out_start untouched) if it does not fit. This is the SINGLE place the FS
 // ceiling + app-collision bounds are enforced; begin()/reopen() both go through it. Pure — no flash I/O —
 // so it is unit-tested natively in test/test_ota/test_ota_flashplan.cpp.
-inline bool mota_nrf52_stage_plan(uint32_t total_size, uint32_t app_end, uint32_t& out_start) {
-  const uint32_t capacity = MOTA_NRF52_STAGE_TOP - MOTA_NRF52_APP_BASE;
+inline bool mota_nrf52_stage_plan(uint32_t total_size, uint32_t app_end, uint32_t& out_start,
+                                  uint32_t app_base = MOTA_NRF52_APP_BASE) {
+  if (app_base == 0 || app_end < app_base) return false;        // running image extent unknown: fail closed
+  const uint32_t capacity = MOTA_NRF52_STAGE_TOP - app_base;
   if (total_size < 13 || total_size > capacity) return false;   // 13 = header(8)+trailer(5); must fit below the journal
   uint32_t start = (MOTA_NRF52_STAGE_TOP - total_size) & ~(MOTA_NRF52_FLASH_PAGE - 1);  // bottom-align down
   if (start < app_end) return false;                            // would overlap the running image

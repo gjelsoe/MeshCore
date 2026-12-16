@@ -96,3 +96,19 @@ TEST(OtaFlashPlan, JournalPageNeverStaged) {
   uint32_t start = 0;
   EXPECT_FALSE(mota_nrf52_stage_plan(CAP + 1, MOTA_NRF52_APP_BASE, start));   // one byte too many -> refused
 }
+
+// S140 v7 boards link the app at 0x27000: with that base the plan uses 4 KB less room and still never
+// stages over the running image; an unknown base (0) or an app end below the base is refused (fail closed).
+TEST(OtaFlashPlan, SoftDeviceV7BaseAndFailClosed) {
+  const uint32_t V7 = 0x00027000u;
+  const uint32_t cap_v7 = MOTA_NRF52_STAGE_TOP - V7;
+  uint32_t start = 0;
+  ASSERT_TRUE(mota_nrf52_stage_plan(cap_v7, V7, start, V7));
+  EXPECT_EQ(start, V7);                                                     // exactly fills [v7 base, STAGE_TOP)
+  EXPECT_FALSE(mota_nrf52_stage_plan(cap_v7 + 1, V7, start, V7));           // 4 KB less than on S140 v6
+  const uint32_t app_end = V7 + 520u * 1024u;
+  ASSERT_TRUE(mota_nrf52_stage_plan(64u * 1024u, app_end, start, V7));
+  EXPECT_GE(start, app_end);                                                // above the running image
+  EXPECT_FALSE(mota_nrf52_stage_plan(1000, app_end, start, 0));             // base unknown
+  EXPECT_FALSE(mota_nrf52_stage_plan(1000, V7 - 4096u, start, V7));         // app end below the base
+}

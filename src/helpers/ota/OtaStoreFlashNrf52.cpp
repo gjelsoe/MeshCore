@@ -58,15 +58,17 @@ bool OtaStoreFlashNrf52::begin(uint32_t total_size) {
   if (_on_reuse) _on_reuse(_on_reuse_ctx);   // stop serving the previous delta before overwriting it
   clear();
 
-  // never collide with the running application image (its extent comes from its EndF trailer)
-  uint32_t app_end = MOTA_NRF52_APP_BASE;
+  // never collide with the running application image: its extent is [app base, + EndF image_len). The base
+  // comes from the board's link address (S140 v6 0x26000, v7 0x27000); without both, refuse (fail closed).
+  const uint32_t base = mota_nrf52_app_base();
   SelfFwInfo fi;
-  if (ota_self_firmware(fi) && fi.valid) app_end = MOTA_NRF52_APP_BASE + fi.image_len;
+  if (!base || !ota_self_firmware(fi) || !fi.valid) return false;
+  const uint32_t app_end = base + fi.image_len;
 
   // bottom-align below FS_START + reject if it won't fit above the running image (the FS/prefs-safe
   // bounds check; pure + unit-tested in test/test_ota/test_ota_flashplan.cpp)
   uint32_t start;
-  if (!mota_nrf52_stage_plan(total_size, app_end, start)) return false;
+  if (!mota_nrf52_stage_plan(total_size, app_end, start, base)) return false;
 
   _write_start = start;
   _total = total_size;
@@ -142,15 +144,16 @@ void OtaStoreFlashNrf52::discard() {
 }
 
 bool OtaStoreFlashNrf52::reopen() {
-  uint32_t app_end = MOTA_NRF52_APP_BASE;
+  const uint32_t base = mota_nrf52_app_base();
   SelfFwInfo fi;
-  if (ota_self_firmware(fi) && fi.valid) app_end = MOTA_NRF52_APP_BASE + fi.image_len;
+  if (!base || !ota_self_firmware(fi) || !fi.valid) return false;   // image extent unknown: adopt nothing
+  const uint32_t app_end = base + fi.image_len;
   for (uint32_t start = align_down(MOTA_NRF52_STAGE_TOP - PG, PG); start >= app_end; start -= PG) {
     const uint8_t* p = (const uint8_t*)(uintptr_t)start;
     if (memcmp(p, MOTA_MAGIC, 4) != 0) continue;
     uint32_t total = rd_u32le(p + 4);
     uint32_t want;   // must be valid + placed exactly where begin() would have staged it (same bounds fn)
-    if (!mota_nrf52_stage_plan(total, app_end, want) || want != start) continue;
+    if (!mota_nrf52_stage_plan(total, app_end, want, base) || want != start) continue;
     _write_start = start;
     _total = total;
     memcpy(_meta_page, p, PG);                  // load page 0 (header+manifest+leaves) into RAM to continue

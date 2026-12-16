@@ -67,8 +67,10 @@ static bool scan_self_firmware(SelfFwInfo& out) {
 // APP_BASE; find_self_firmware() picks the EndF whose stored body_len equals its offset (the running
 // firmware's own trailer), ignoring any staged `.mota` (which carries its own embedded EndF) higher up.
 static bool scan_self_firmware(SelfFwInfo& out) {
-  const uint8_t* region = (const uint8_t*)(uintptr_t)MOTA_NRF52_APP_BASE;
-  uint32_t region_len = MOTA_NRF52_FS_START - MOTA_NRF52_APP_BASE;
+  const uint32_t base = mota_nrf52_app_base();   // 0x26000 (S140 v6) or 0x27000 (v7): the board's link address
+  if (!base) return false;
+  const uint8_t* region = (const uint8_t*)(uintptr_t)base;
+  uint32_t region_len = MOTA_NRF52_FS_START - base;
   return find_self_firmware(region, region_len, out, /*verify_body=*/true);
 }
 #else
@@ -104,8 +106,9 @@ bool ota_self_read(uint32_t off, uint8_t* buf, uint32_t len) {
 }
 #elif defined(NRF52_PLATFORM)
 bool ota_self_read(uint32_t off, uint8_t* buf, uint32_t len) {
-  if ((uint64_t)MOTA_NRF52_APP_BASE + off + len > MOTA_NRF52_FS_START) return false;
-  memcpy(buf, (const uint8_t*)(uintptr_t)(MOTA_NRF52_APP_BASE + off), len);
+  const uint32_t base = mota_nrf52_app_base();
+  if (!base || (uint64_t)base + off + len > MOTA_NRF52_FS_START) return false;
+  memcpy(buf, (const uint8_t*)(uintptr_t)(base + off), len);
   return true;
 }
 #else
@@ -219,9 +222,11 @@ bool ota_open_tail(OtaContext& c) {
 // bootloader's apply workspace; the bootloader only clears its approval). The "slot" is [APP_BASE, STAGE_TOP):
 // image at offset 0, the container bottom-aligned below the journal page, like OtaStoreFlashNrf52 places it.
 static bool tail_read(void*, uint32_t off, uint8_t* buf, uint32_t len) {
-  const uint32_t slot = MOTA_NRF52_STAGE_TOP - MOTA_NRF52_APP_BASE;
+  const uint32_t base = mota_nrf52_app_base();
+  if (!base) return false;
+  const uint32_t slot = MOTA_NRF52_STAGE_TOP - base;
   if ((uint64_t)off + len > slot) return false;
-  memcpy(buf, (const uint8_t*)(uintptr_t)(MOTA_NRF52_APP_BASE + off), len);
+  memcpy(buf, (const uint8_t*)(uintptr_t)(base + off), len);
   return true;
 }
 static void tail_close(void* ctx) {
@@ -237,7 +242,9 @@ bool ota_open_tail(OtaContext& c) {
   if (!ota_self_firmware(fi) || !fi.valid) { c.tail_why = "no EndF"; return false; }
   // a download in progress (or one waiting for `ota install`) owns the staging area
   if (c.manager.fetchState() != OtaManager::IDLE) { c.tail_why = "staging area in use"; return false; }
-  if (!c.tail_src.open(tail_read, nullptr, MOTA_NRF52_STAGE_TOP - MOTA_NRF52_APP_BASE, fi.image_len, &c.tail_why,
+  const uint32_t base = mota_nrf52_app_base();
+  if (!base) { c.tail_why = "app base unknown"; return false; }
+  if (!c.tail_src.open(tail_read, nullptr, MOTA_NRF52_STAGE_TOP - base, fi.image_len, &c.tail_why,
                        MOTA_NRF52_FLASH_PAGE, /*allow_inplace*/ true)) return false;
   c.fetch_store.set_on_reuse(tail_close, &c);
   c.manager.set_static_source(&c.tail_src);
