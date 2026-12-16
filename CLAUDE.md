@@ -1,0 +1,165 @@
+# CLAUDE.md — gjelsoe/MeshCore, OTA_Test branch
+
+Context for Claude Code. This file covers the **OTA-over-LoRa** work on this branch (merged from vk496's
+`feature/ota-lora` into the fork, then extended). The rest of the fork (packet filter, report engine,
+cron, region flags, …) follows the same conventions below.
+
+## Working conventions (from the maintainer)
+
+- Chat may be in Danish; **code comments, docs and commit messages in English**.
+- Practical, incremental changes over large refactors. Say plainly when something is untested on hardware.
+- **Never push.** The maintainer pushes to GitHub himself when a change is ready.
+- Deliver changes as **changed files with their paths** (+ a patch), not whole-repo packages.
+- This branch is a merge of upstream OTA work into the fork: fork files that both sides touch
+  (`src/Mesh.cpp`, `src/Mesh.h`, `src/helpers/CommonCLI.*`, `platformio.ini`) must be **edited in place**,
+  never replaced by an upstream copy (that silently drops fork changes). Files under `src/helpers/ota/` and
+  `tools/mota/` are OTA-only and can be changed freely.
+- OTA prefs persist through the fork's `ConfigSerializer` (`OtaPrefs` section in `CommonCLI.h`, keys
+  `fetch install ckpt adv hops push host serve keys k0..k3`). A 32-byte key is stored as one hex entry per key
+  (the serializer's token limit is 128 chars).
+
+## Merged from MeshCore-Dev-PS18 (2026-11-14)
+
+Dev-PS18 is a sibling branch (no filter/cron/report). Taken from it: Heltec RC52 variant
+(`variants/heltec_rc52`, `boards/heltec-rc52.json`, no OTA enabled), INA228 sensor, companion `gps` /
+`gps on|off|sync` commands + GPS power-saving profile, LocationProvider wake/sleep clamp, NV3001B display on
+nRF52 (shared SPI), `PIN_GPS_EN` for the UART GPS reset pin, `Xiao_S3_WIO_NoGPS_repeater` env,
+`ENABLE_USB_INTERFACE` on wio-tracker-l1, repeater: accept `TXT_TYPE_CLI_COMMAND`, `loop_detect` default
+MINIMAL, FEM rx/tx gain defaults from `RADIO_FEM_RXGAIN`/`RADIO_FEM_TXGAIN`.
+Kept the fork's version where Dev-PS18 has an older/simpler one: build.sh (newer rewrite + OTA target id),
+`isTimeValid`/`_synced` clocks, `REGION_HIDDEN`, battery forwarding (`isForwardDisabled`), the repeater's line
+editor, `SensorManager::powersaving_enabled`, FUNDING.yml (IoTThinks).
+
+## Where things are
+
+| What | Where |
+|---|---|
+| Spec (format v3, LoRa protocol, nudge §8.7, host §8.8, prev-delta + `serve delta` §8.9, bootloader §12) | `docs/ota_protocol.md` |
+| User guide (CLI) | `docs/ota_user_guide.md` |
+| Engine (discovery, fetch, serve, swarm, one-shot/nudge, hosting, sources) — portable, no crypto | `src/helpers/ota/OtaManager.{h,cpp}` |
+| Device glue: stores, gates (trust / nudge / fit / base), apply, self-serve | `OtaContext.{h,cpp}`, `OtaSelf.cpp`, `OtaApply.cpp`, `OtaStoreFlash{Esp32,Nrf52}.cpp` |
+| CLI (`ota …`) | `src/helpers/ota/OtaCli.cpp` |
+| LZMA unwrap (codec 3), LzmaDec from 7-Zip 26.06 (public domain) | `OtaLzma.{h,cpp}`, `src/helpers/ota/lzma/` |
+| Previous delta re-served from the running slot (ESP32) | `OtaTailSource.{h,cpp}` |
+| USB/WiFi folder seeder protocol | `MotaSeederProto.h`, `MotaSourceSerial.cpp`, `FolderMotaStore.cpp` |
+| nRF52 flash layout (must match the bootloader byte for byte) | `OtaFlashLayout_nrf52.h`, `OtaBlInfo.h` |
+| Mesh integration (loop: boot resume, host adopt, `host_step`, tail open, auto-install) | `src/Mesh.cpp` |
+| Python reference (`.mota` build/verify, LZMA wrap) | `tools/mota/motalib.py` |
+| EndF trailer post-build script (ESP32 `.bin`, nRF52 `.hex`; installs `intelhex` if missing) | `tools/mota/pio_endf.py` |
+| Browser push page (single file, built from `src/` + `vendor/`) | `tools/mota/web/` → `mota_push.html` |
+| Rust packager/seeder (separate repo, keep byte-identical with motalib) | github.com/vk496/motatool |
+
+## Key design points
+
+- **Format v3**: fixed 233-byte manifest, 8-byte merkle digests, signed `payload_hash`. Codecs:
+  0 full, 1 detools sequential (CRLE), 2 detools in-place (nRF52), 3 = codec 1's patch wrapped in
+  "LZMA alone" (lc0 lp0 pb0, 4 KB dict, real size in header bytes 5..12). ESP32 accepts 0/1/2/3;
+  nRF52 accepts 0/2 (its bootloader decodes CRLE only). Packagers pick the smaller of CRLE and LZMA.
+- **Gates** (`OtaContext.cpp`): `ota_trust_gate` = signed + signer in `ota key` + signature verifies.
+  `ota_manifest_gate` (nudge) = trust **plus** "a delta must be for this node's firmware". `ota_fit_check`
+  (autofetch) = right base, not the image we run, not older. `ota host` uses the **trust gate only** —
+  a hosted mota is for other nodes, so it must not require our base (bug found on hardware, fixed in 7f38ef9d).
+- **`ota host <mid>`**: copies a signed mota from the attached folder into the fetch store
+  (`OTA_HOST_STEP_BYTES` per main-loop pass), verifies like a download, serves it as origin; re-adopted at
+  boot (re-verified + signer re-checked); the host's own update ends hosting; ≤ 512 blocks (proof scratch).
+  `ota host nudge <pub>`: the host re-sends nudges (5 × 120 s, held while being fetched). RAM only.
+- **Previous delta (ESP32)**: after a sequential/LZMA delta install, the container is still in the tail of
+  the now-running slot; `TailMotaSource` serves it only if its `image_hash` equals the running image.
+  Opened once the boot guard has confirmed the image. `ota status` shows `prev-delta:<mid>`.
+- **`ota config serve delta`**: hide the node's own full image (not even its manifest) and don't re-seed full
+  downloads; deltas, hosted motas and an attached folder are still offered. Default `all`.
+- **Serial seeder on the console port**: the page only writes console lines after an 800 ms quiet gap
+  (the node drops console bytes while waiting for a seeder reply); replies are paced in 128 B slices and the
+  node reads in 192 B chunks (`MOTA_SEEDER_READ_CHUNK`) because ESP32-S3 HWCDC has a 256 B RX buffer.
+- **nRF52 apply** needs the patched OTAFIX bootloader (`apply_abi 3`, journal feature). `ota status` shows
+  `bl:NONE | apply | apply+resume`. Stock OTAFIX = `bl:NONE` (relay/serve/host only, install refused before
+  reboot). The `mota`/`feature-ota-delta-apply` bootloader branches have `apply_abi 2` → refused for v3.
+- **Firmware inputs** for deltas must be OTA builds with an EndF trailer: ESP32 `firmware.bin`; nRF52
+  `firmware.hex`, the build's `.uf2`, or the DFU `.zip` (same image; the page reads all three). Official
+  release files have no EndF and cannot be a delta base.
+
+## Build and test
+
+Native OTA tests (no hardware). With PlatformIO and network: `pio test -e native -f test_ota`.
+Offline, the same sources build with g++ + googletest (see `[env:native]` `build_src_filter` in
+`platformio.ini` for the list; compile `detools.c` and `lzma/LzmaDec.c` as C). Suites:
+`test_ota_core` (transfer, swarm, nudge, host, tail, serve modes), `test_ota_flashplan` (nRF52 layout),
+`test_ota_lzma` (unwrap vectors from `tools/mota/gen_lzma_vectors.py`).
+
+Web page:
+```sh
+python3 tools/mota/web/build.py                                # -> mota_push.html
+node tools/mota/web/test/core.test.js <fixtures>              # .mota bytes vs motatool, parsers, nudger, handover
+node tools/mota/web/test/page.test.js <fixtures>              # Playwright E2E against a simulated node
+```
+Fixtures dir: `esp_old.bin esp_new.bin nrf_old.bin nrf_new.bin nrf_old.hex nrf_new.hex key.hex` plus motatool
+references `mt_full.mota`, `mt_seq.mota` (**`--compress crle`** — the byte-identity test selects CRLE),
+`mt_ip.mota`. The tests write `js_*.mota` / `page_lzma.mota` there for cross-checks with `motalib.py verify`.
+
+Practice used on this branch: for each fix, add a test that fails on the old code (mutation check),
+and say which parts were only syntax-checked (ESP32/nRF52 glue can't be compiled without the platforms).
+
+## Status
+
+Verified on hardware (Heltec V4 pair): page → `ota folder on` → nudge → signed manifest gate → 26-block
+delta transfer → install → reboot on the new version; an interrupted download continued later from where it
+stopped (20/26); the serial seeder fixes (quiet gating, 192 B reads). `ota host` was tried and exposed the
+trust-gate bug (fixed since).
+
+Not yet verified on hardware: the base/fit refusal fixes; LZMA (codec 3) apply on device; `ota host`
+hand-over after the trust-gate fix; previous-delta re-serve; `serve delta`; nRF52 (T096) delta from
+`.uf2`/`.zip` and apply with the patched bootloader.
+
+## Review 2026-11-14 (fixed)
+
+- **Trailer lost on a reboot-resume**: the flash stores keep the 5-byte trailer in RAM until `finalize()`;
+  `resumeStaged()` now puts it back, else a resumed download ended without a trailer in flash (nRF52
+  `mota_parse` in apply and the bootloader refuse that). A complete container that still has its trailer is
+  adopted **without** re-flashing (was: meta + last sector rewritten on every adopt, e.g. a hosted mota at
+  each boot). ESP32 `reopen()` loads the delta trailer from flash so this can be detected.
+- **A refused probe forgot the staged download**: a fetch that ends at its manifest (gate / fit / codec /
+  never arrived) left `IDLE`/`FAILED` with a clobbered fetch id even though the store still held a completed
+  download (waiting for `ota install`) or a hosted mota. `endManifestPhase()` restores it
+  (`probe_refused()`/`probe_mid()` name the refused one; `ota status` shows both).
+- `ota pull` refuses while hosting/importing (it used to clear the store first and end hosting silently, or
+  break a running import while replying "OK pulling"); `ota update` refuses during an import.
+- LZMA reader: any no-progress decode step fails instead of possibly spinning inside `ota install`.
+- `ota_self_firmware()` is cached (ESP32 scanned the whole app partition, nRF52 re-hashed the body, on every
+  `ota status` / gate / fit check).
+
+- **Autofetch skips a FULL image of the node's own version** (`OtaFit.h`, `FIT_SAME_VERSION_FULL`): with
+  `autofetch any`, two same-version nodes with different builds each downloaded the other's ~1 MB self image.
+  A same-version delta with our base still fits; `ota get` / `ota update` / a nudge are not affected. Side
+  effect: a same-version full download interrupted by a reboot is not resumed at boot (`ota get` again resumes).
+- **Dead folder link** (`SerialMotaSource::dead()`): after 4 unanswered transactions and 5 s without any
+  answer the source fails fast (one probe per 15 s) and the mesh loop detaches the folder, re-announces and
+  prints `OTA folder detached: ...` on the console. The push page re-sends `ota folder on` when it sees that
+  line (max 3 times). Before, every peer request blocked the loop up to 600 ms per serial transaction, forever.
+- Push page: replies up to 240 bytes go out in one write (no timer between slices), so serving does not
+  stall when the browser tab is hidden (timers are throttled to ~1/s there). Not verified on hardware.
+
+- **Garbled console commands** (seen on hardware: `ota folder on` -> `Unknown command`): stray bytes in the
+  node's line buffer (e.g. a seeder reply that arrived after the node stopped waiting) end up in front of the
+  next command. The page checks `ota folder on` (`CheckedCommand`): re-sent when the reply right after its echo
+  is `Unknown command` or no `OK folder attached` comes within 5 s, max 3 tries; a re-send starts with a lone
+  `\r` so the junk becomes its own line. `Handover` does the same for `ota host <mid>` (twice
+  `Unknown OTA command` = no `ota host`). Consoles (repeater/room server/sensor) ignore an empty line; room
+  server and sensor now stop reading at `\r` (one line per pass) like the repeater.
+
+## Open items
+
+- A host cannot install the mota it hosts (`ota install` refuses; `ota host drop` clears it).
+- `host_mid` stays in prefs after hosting ends on its own (harmless: adopt re-verifies; cleared by
+  `ota drop` / `ota host drop`).
+- `serve delta` still computes and keeps the self-serve leaves/proof buffers (~2 x 8 B per KB of image).
+- `finishTransfer()` skips the merkle-root check above 512 blocks (payload_hash still checked; per-block
+  proofs were checked during the download).
+
+- Sender crash seen once (`assert spinlock_acquire`, Guru Meditation) — waiting for a backtrace decoded
+  with `monitor_filters = esp32_exception_decoder` and the matching `firmware.elf`.
+- Hosted mota is not dropped automatically when the host itself is reflashed over USB (idea: remember the
+  host's body hash when hosting starts; don't re-adopt after a different firmware boots).
+- Previous-delta re-serve for nRF52: depends on whether the OTAFIX bootloader keeps the staged container.
+- Possible: install/download time window for automatic updates (operators always bypass it).
+- Possible: small random TX delay for origin OTA answers on multi-hop links (hidden-node collisions).
+- motatool (Rust) has `--compress auto|crle|lzma`; it has no `ota host`/uf2/zip support (page only).

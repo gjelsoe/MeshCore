@@ -4,6 +4,9 @@
 #include <Mesh.h>
 #include <RTClib.h>
 #include <target.h>
+#if defined(ENABLE_OTA)
+  #include <helpers/ota/OtaContext.h>
+#endif
 
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   #include <InternalFileSystem.h>
@@ -44,6 +47,7 @@
   #include "ChannelFilter.h"
 #endif
 #include "helpers/PowerSaving.h"
+#include <helpers/RadioModeTest.h>   // `fltest`: LoRa link margin bench test
 
 #ifdef WITH_BRIDGE
 extern AbstractBridge* bridge;
@@ -94,6 +98,9 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   ClientACL  acl;
   ReplyEchoGuard _reply_echo;
   CommonCLI _cli;
+  RadioModeTest _rmt;                // `fltest` (owns the radio while it runs)
+  friend struct RepeaterRmtPort;
+  void handleFlTest(const char* args, char* reply);
   uint8_t reply_data[MAX_PACKET_PAYLOAD];
   uint8_t reply_path[MAX_PATH_SIZE];
   uint8_t reply_path_len;
@@ -235,6 +242,11 @@ public:
 
   // CommonCLICallbacks
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
+#if defined(ENABLE_OTA)
+  // `ota config fastlane`: the OTA handshake moves this node to the fastlane channel and back
+  bool otaFastLaneSupported() const override { return true; }
+  bool otaFastLaneRadio(bool on, float freq, float bw, uint8_t sf, uint8_t cr) override;
+#endif
   bool formatFileSystem() override;
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
   void updateAdvertTimer() override;

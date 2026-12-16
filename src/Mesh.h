@@ -2,7 +2,36 @@
 
 #include <Dispatcher.h>
 
+#if defined(ENABLE_OTA)
+  // OTA-over-LoRa: lowest TX priority (selected only after all real traffic). The hop limit is runtime-
+  // tunable (OtaManager::max_hops(), `ota config hops`); the default lives in OtaManager.h.
+  #ifndef OTA_TX_PRIORITY
+  #define OTA_TX_PRIORITY 250
+  #endif
+  // An OTA flood is relayed only while this many pool slots stay free, so heavy OTA (best-effort, low-
+  // priority) can never monopolise the shared packet pool and starve real traffic.
+  #ifndef OTA_FWD_MIN_FREE
+  #define OTA_FWD_MIN_FREE 4
+  #endif
+  // OTA has its own short-lived dedup cache instead of the shared mesh hasSeen() table: (1) a fetcher's
+  // retry is byte-identical to its first request, and the shared table (no expiry) made every relay drop
+  // it until the hash was evicted, so multi-hop transfers could not recover a lost packet; (2) bursts of
+  // OTA traffic evicted the hashes of normal mesh floods from that table, causing duplicate re-floods.
+  // Entries expire after OTA_SEEN_TTL_MS — long enough to stop flood echoes, shorter than the minimum
+  // fetcher retry (OTA_RETRY_MIN_MS) so a genuine retry is relayed again.
+  #ifndef OTA_SEEN_TTL_MS
+  #define OTA_SEEN_TTL_MS 6000
+  #endif
+  #ifndef OTA_SEEN_SLOTS
+  #define OTA_SEEN_SLOTS 48
+  #endif
+#endif
+
 namespace mesh {
+
+#if defined(ENABLE_OTA)
+namespace ota { struct FastLanePreset; }
+#endif
 
 class GroupChannel {
 public:
@@ -145,6 +174,43 @@ protected:
   */
   virtual void onRawDataRecv(Packet* packet) { }
 
+#if defined(ENABLE_OTA)
+  /**
+   * \brief  An OTA-over-LoRa packet (PAYLOAD_TYPE_OTA) has been received. Subclasses forward the
+   *         payload bytes to their OtaManager. See docs/ota_protocol.md.
+   */
+  virtual void onOtaRecv(Packet* packet) { }
+
+  /** \returns  max OTA flood reach in hops — accept up to N, relay while < N (0=direct). `ota config hops`. */
+  virtual uint8_t getOtaHopLimit() const;
+
+  /**
+   * \brief  `ota config fastlane`: switch the radio to the fastlane channel (on) or back to this node's
+   *         normal radio settings (off). Roles that can switch override both (repeater, room server).
+   * \returns false if the switch is not possible now (e.g. `tempradio` is active).
+   */
+  virtual bool otaFastLaneSupported() const { return false; }
+  virtual bool otaFastLaneRadio(bool on, float freq_mhz, float bw_khz, uint8_t sf, uint8_t cr) { return false; }
+  static void otaFlSendAdapter(void* ctx, const uint8_t* msg, uint16_t len);
+  static bool otaFlRadioAdapter(void* ctx, const ota::FastLanePreset* preset);
+
+  // OTA mesh-integration is centralized in Mesh::begin()/loop()/dispatch, so every role (repeater,
+  // companion, room, sensor, ...) gets fetch/serve/apply without per-example wiring.
+  static void otaSendAdapter(void* ctx, const uint8_t* msg, uint16_t len, bool flood);
+  static uint16_t otaBacklogAdapter(void* ctx);
+  unsigned long _next_ota_tick = 0;
+  unsigned long _next_ota_announce = 0;   // auto-advertise our own fw: boot burst + every OTA_ANNOUNCE_INTERVAL
+  uint8_t       _ota_announce_count = 0;  // adverts sent so far (boot burst before settling to daily)
+  struct OtaSeen { uint32_t h; unsigned long at; };
+  OtaSeen       _ota_seen[OTA_SEEN_SLOTS] = {};
+  uint8_t       _ota_seen_i = 0;
+  bool          otaHasSeen(const Packet* pkt);   // OTA-only dedup with expiry (records the packet if new)
+  bool          otaAirtimeTake(const Packet* pkt);   // `ota config airtime`: charge one OTA TX, false = over budget
+  bool          _ota_resumed = false;     // one-shot: resumed an interrupted fetch staged in flash on boot
+  bool          _ota_autoinstall_tried = false;  // attempted auto-install for the current COMPLETE fetch
+  bool          _ota_tail_tried = false;   // looked for the delta that produced this firmware (re-serve it)
+#endif
+
   /**
    * \brief  Perform search of local DB of matching GroupChannels.
    * \param  channels  OUT - store matching channels in this array, up to max_matches
@@ -193,6 +259,13 @@ public:
   Packet* createPathReturn(const uint8_t* dest_hash, const uint8_t* secret, const uint8_t* path, uint8_t path_len, uint8_t extra_type, const uint8_t*extra, size_t extra_len);
   Packet* createPathReturn(const Identity& dest, const uint8_t* secret, const uint8_t* path, uint8_t path_len, uint8_t extra_type, const uint8_t*extra, size_t extra_len);
   Packet* createRawData(const uint8_t* data, size_t len);
+
+#if defined(ENABLE_OTA)
+  // Build a PAYLOAD_TYPE_OTA packet from raw OTA message bytes (route set by sendOtaFlood).
+  Packet* createOtaPacket(const uint8_t* data, size_t len);
+  // Flood-send at the lowest priority (so OTA never competes with mesh traffic).
+  void sendOtaFlood(Packet* packet, uint32_t delay_millis = 0);
+#endif
   Packet* createTrace(uint32_t tag, uint32_t auth_code, uint8_t flags = 0);
   Packet* createControlData(const uint8_t* data, size_t len);
 

@@ -203,6 +203,11 @@ public:
 
   // CommonCLICallbacks
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
+#if defined(ENABLE_OTA)
+  // `ota config fastlane`: the OTA handshake moves this node to the fastlane channel and back
+  bool otaFastLaneSupported() const override { return true; }
+  bool otaFastLaneRadio(bool on, float freq, float bw, uint8_t sf, uint8_t cr) override;
+#endif
   bool formatFileSystem() override;
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
   void updateAdvertTimer() override;

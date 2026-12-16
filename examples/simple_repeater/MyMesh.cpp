@@ -1235,7 +1235,152 @@ void MyMesh::sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint3
   }
 }
 
+
+// Radio drivers built on RadioLibWrapper retune via standby (see RadioLibWrapper::retune); others just set.
+// Used by the OTA fastlane and `fltest`.
+template <class R>
+static auto fl_retune(R& r, float f, float bw, uint8_t sf, uint8_t cr, int) -> decltype(r.retune(f, bw, sf, cr)) {
+  return r.retune(f, bw, sf, cr);
+}
+template <class R>
+static bool fl_retune(R& r, float f, float bw, uint8_t sf, uint8_t cr, long) { r.setParams(f, bw, sf, cr); return true; }
+
+#if defined(ENABLE_OTA)
+
+bool MyMesh::otaFastLaneRadio(bool on, float freq, float bw, uint8_t sf, uint8_t cr) {
+  if (isTransmitting()) return false;                    // let the packet on the air finish first
+  if (on) {
+    if (set_radio_at || revert_radio_at) return false;   // `tempradio` is in use: leave the radio alone
+    if (_rmt.active()) return false;                     // so is `fltest`
+    if (!fl_retune(radio_driver, freq, bw, sf, cr, 0)) return false;
+    _prefs.getRadioPrefs()->applyRxPowerSaving(sf, bw);
+  } else {
+    if (!fl_retune(radio_driver, _prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr, 0)) return false;
+    _prefs.getRadioPrefs()->applyRxPowerSaving(_prefs.sf, _prefs.bw);
+  }
+  return true;
+}
+#endif
+
+// ---- `fltest`: LoRa link margin bench test (RadioModeTest.h) ------------------------------------------------
+// The test retunes the radio like the OTA fastlane does (frequency/bw/sf/cr only), so it works on every radio.
+struct RepeaterRmtPort : RmtPort {
+  MyMesh* m = nullptr;
+
+  bool canSwitch() override { return !m->isTransmitting(); }
+
+  bool enter(const RmtMode& md, float f) override {
+    if (!fl_retune(radio_driver, f, md.bw, md.sf, md.cr, 0)) return false;
+    m->_prefs.getRadioPrefs()->applyRxPowerSaving(md.sf, md.bw);
+    return true;
+  }
+
+  void leave() override {
+    NodePrefs& p = m->_prefs;
+    if (!fl_retune(radio_driver, p.freq, p.bw, p.sf, p.cr, 0)) {   // a test packet still on the air (stopped)
+      radio_driver.onSendFinished();
+      fl_retune(radio_driver, p.freq, p.bw, p.sf, p.cr, 0);
+    }
+    p.getRadioPrefs()->applyRxPowerSaving(p.sf, p.bw);
+    radio_driver.setTxPower(p.tx_power_dbm);
+  }
+
+  void setPower(int8_t dbm) override { radio_driver.setTxPower(dbm); }
+  bool startSend(const uint8_t* buf, int len) override { return radio_driver.startSendRaw(buf, len); }
+  bool sendDone() override {
+    if (!radio_driver.isSendComplete()) return false;
+    radio_driver.onSendFinished();
+    return true;
+  }
+  int recv(uint8_t* buf, int cap, float* rssi, float* snr) override {
+    int n = radio_driver.recvRaw(buf, cap);
+    if (n > 0) { *rssi = radio_driver.getLastRSSI(); *snr = radio_driver.getLastSNR(); }
+    return n;
+  }
+  void print(const char* line) override { Serial.println(line); }
+};
+static RepeaterRmtPort rmt_port;
+
+// Rough time on air of one test packet, for the duration shown in the reply.
+static uint32_t rmt_airtime_ms(const RmtMode& md) {
+  float tsym = (float)(1UL << md.sf) / md.bw;                                     // ms
+  int de = tsym > 16.0f ? 1 : 0;
+  int num = 8 * RMT_PKT_LEN - 4 * md.sf + 28 + 16;
+  int den = 4 * (md.sf - 2 * de);
+  int sym = 8 + ((num > 0 ? (num + den - 1) / den : 0) * md.cr);
+  return (uint32_t)((RadioLibWrapper::preambleLengthForSF(md.sf) + 4.25f + sym) * tsym) + 1;
+}
+
+void MyMesh::handleFlTest(const char* a, char* reply) {
+  while (*a == ' ') a++;
+  if (*a == 0)                 { _rmt.summary(reply, 160, false); return; }
+  if (strcmp(a, "rssi") == 0)  { _rmt.summary(reply, 160, true); return; }
+  if (strcmp(a, "stop") == 0) {
+    if (!_rmt.active()) { strcpy(reply, "OK - no test running"); return; }
+    _rmt.stop(millis(), "stopped");
+    strcpy(reply, "OK - stopped, back on the mesh settings");
+    return;
+  }
+
+  char role[4] = {0}, name[8] = {0}; float freq = 0;
+  int n = sscanf(a, "%3s %7s %f", role, name, &freq);
+  RadioModeTest::Role r = strcmp(role, "tx") == 0 ? RadioModeTest::TX : strcmp(role, "rx") == 0 ? RadioModeTest::RX
+                        : RadioModeTest::NONE;
+  if (n < 2 || r == RadioModeTest::NONE) {
+    strcpy(reply, "ERR usage: fltest rx|tx <mesh|lane|lora7> [MHz] | stop | rssi");
+    return;
+  }
+  if (set_radio_at || revert_radio_at)    { strcpy(reply, "ERR tempradio is active"); return; }
+
+  RmtMode md;
+  float lane_freq = 0;
+#if defined(ENABLE_OTA)
+  const mesh::ota::FastLanePreset& fp = mesh::ota::ota_ctx().fastlane.preset;
+  if (mesh::ota::ota_ctx().fastlane.busy()) { strcpy(reply, "ERR an OTA fastlane is in progress"); return; }
+  if (fp.active()) lane_freq = fp.freq_khz / 1000.0f;
+#endif
+  if (strcmp(name, "mesh") == 0) {
+    memset(&md, 0, sizeof(md)); md.bw = _prefs.bw; md.sf = _prefs.sf; md.cr = _prefs.cr;
+  } else if (strcmp(name, "lane") == 0) {
+#if defined(ENABLE_OTA)
+    if (!fp.active()) { strcpy(reply, "ERR no fastlane preset (ota config fastlane ...)"); return; }
+    memset(&md, 0, sizeof(md)); md.bw = fp.bw_hz / 1000.0f; md.sf = fp.sf; md.cr = fp.cr;
+#else
+    strcpy(reply, "ERR lane needs an OTA build"); return;
+#endif
+  } else if (!rmt_fixed_mode(name, md)) {
+    strcpy(reply, "ERR unknown mode: mesh lane lora7");
+    return;
+  }
+  strncpy(md.name, name, sizeof(md.name) - 1);
+
+  if (n < 3) freq = lane_freq;
+  if (freq <= 0) { strcpy(reply, "ERR give the frequency, e.g. fltest rx lora7 869.475 (no fastlane preset)"); return; }
+
+  uint16_t run = (uint16_t)((millis() * 2654435761UL) >> 16);
+  const char* err = nullptr;
+  rmt_port.m = this;
+  if (!_rmt.start(&rmt_port, r, md, freq, _prefs.tx_power_dbm, run, millis(), &err)) {
+    snprintf(reply, 160, "ERR %s", err ? err : "can't start");
+    return;
+  }
+  bool on_mesh = fabsf(freq - _prefs.freq) < 0.1f;
+  if (r == RadioModeTest::TX) {
+    uint32_t ms = _rmt.est_ms() + (uint32_t)_rmt.steps() * RMT_PER_STEP * rmt_airtime_ms(md);
+    snprintf(reply, 160, "OK - fltest tx %s %.3f MHz: %u steps x %u from %+d dBm, ~%lu s; in 2 s, mesh deaf meanwhile%s",
+             md.name, freq, _rmt.steps(), RMT_PER_STEP, _prefs.tx_power_dbm, (unsigned long)((ms + 999) / 1000),
+             on_mesh ? " (ON THE MESH FREQUENCY)" : "");
+  } else {
+    snprintf(reply, 160, "OK - fltest rx %s %.3f MHz: listening up to %lu min, then `fltest`%s",
+             md.name, freq, (unsigned long)(RMT_RX_WAIT_MS / 60000), on_mesh ? " (ON THE MESH FREQUENCY)" : "");
+  }
+}
+
 void MyMesh::applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) {
+  _rmt.stop(millis(), "stopped by tempradio");   // back on the mesh settings first
+#if defined(ENABLE_OTA)
+  mesh::ota::ota_ctx().fastlane.abort(0);   // an operator's `tempradio` wins over an OTA fastlane
+#endif
   set_radio_at = futureMillis(2000); // give CLI reply some time to be sent back, before applying temp radio params
   pending_freq = freq;
   pending_bw = bw;
@@ -1679,6 +1824,8 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, ClientInfo* sender, char *
     const char* filter_args = (command[6] == ' ') ? command + 7 : "";
     _filter.handleCommand(filter_args, reply, *_fs, sender);
 #endif
+  } else if (strncmp(command, "fltest", 6) == 0 && (command[6] == ' ' || command[6] == '\0')) {
+    handleFlTest(command + 6, reply);
   } else{
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
   }
@@ -1789,11 +1936,16 @@ void MyMesh::handleBatteryCmd(const char* args, char* reply) {
 }
 
 void MyMesh::loop() {
+  if (_rmt.active()) {
+    _rmt.loop(millis());
+    if (_rmt.holdsRadio()) return;   // `fltest` owns the radio: the mesh (incl. OTA) waits until it is back
+  }
+
 #ifdef WITH_BRIDGE
   bridge.loop();
 #endif
 
-  mesh::Mesh::loop();
+  mesh::Mesh::loop();   // also drives OTA (centralized in mesh::Mesh)
 
   if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {
     mesh::Packet *pkt = createSelfAdvert();
@@ -1891,6 +2043,8 @@ bool MyMesh::hasPendingWork() const {
 #if defined(WITH_BRIDGE)
   if (bridge.isRunning()) return true;  // bridge needs WiFi radio, can't sleep
 #endif
+
+  if (_rmt.active()) return true;   // `fltest` polls the radio itself: no sleep while it runs
 
   // PowerSaving variant
   return _mgr->getOutboundTotal() > 0 || _mgr->getInboundTotal() > 0 ||  // rxdelay packets wait in the inbound queue

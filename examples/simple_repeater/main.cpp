@@ -150,6 +150,9 @@ void loop() {
     command[sizeof(command)-1] = 0;     // keep the buffer NUL-terminated
   }
 
+  // An empty line does nothing (no "Unknown command" reply). The OTA push page sends a lone '\r'
+  // before each console line, so stray bytes left in the line buffer end up as their own line.
+  if (len == 1 && command[0] == '\r') { command[0] = 0; len = 0; }
   if (len > 0 && command[len - 1] == '\r') {  // received complete line
     Serial.print('\n');
     command[len - 1] = 0;  // replace newline with C string null terminator

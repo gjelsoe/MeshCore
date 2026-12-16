@@ -64,6 +64,13 @@ void RadioLibWrapper::setTxPower(int8_t dbm) {
   _radio->setOutputPower(dbm);
 }
 
+bool RadioLibWrapper::retune(float freq, float bw, uint8_t sf, uint8_t cr) {
+  if ((state & ~STATE_INT_READY) == STATE_TX_WAIT) return false;   // mid-transmit: try again later
+  idle();                       // standby (stops an RX duty cycle too); state = IDLE -> startRecv() again
+  setParams(freq, bw, sf, cr);
+  return true;
+}
+
 void RadioLibWrapper::idle() {
   // PowerSaving variant
   stopReceiveDutyCycle();   // Cleanup: it checks _rx_ps_armed itself

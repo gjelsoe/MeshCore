@@ -90,6 +90,24 @@ public:
   // Battery-controlled forwarding (repeater). 0 = disabled
   uint16_t batt_fwd_suspend_mv = 0;  // suspend forwarding when battery drops below this
   uint16_t batt_fwd_resume_mv = 0;   // resume forwarding when battery reaches this again
+  // OTA config (persisted under "ota" in prefs.json; synced to OtaContext on load, written on change).
+  // The defaults below are the conservative ones an older prefs file (without an "ota" section) keeps.
+  uint8_t ota_autofetch = 0;          // OtaManager AUTOFETCH_* (0=off, 1=any-compatible, 2=signed-only)
+  uint8_t ota_autoinstall = 0;        // OtaContext AUTOINSTALL_* (0=off, 1=trusted-only)
+  uint8_t ota_signer_count = 0;       // # of allowlisted signer pubkeys below
+  uint8_t ota_signers[4][32] = {};    // trusted Ed25519 signer pubkeys (== MAX_OTA_SIGNERS)
+  uint16_t ota_checkpoint_blocks = 4; // resume checkpoint cadence (blocks); 0=never (= OTA_CHECKPOINT_BLOCKS)
+  uint16_t ota_advert_interval = 1440;// OTA beacon re-advertise cadence (mins); 0=off (= 24h)
+  uint8_t ota_max_hops = 3;           // OTA flood reach in hops; 0=direct only (= OTA_HOP_LIMIT_DEFAULT)
+  uint8_t ota_push = 0;               // accept OTA_NUDGE: 0=off, 1=trusted (signed + allowlisted only)
+  uint8_t ota_host_mid[4] = {};       // `ota host`: mota hosted for other nodes (all zero = none)
+  uint8_t ota_serve = 0;              // 0 = serve all (own full image too), 1 = deltas only
+  uint32_t ota_fl_khz = 0;           // `ota config fastlane`: freq in kHz (0 = off), bw in Hz, sf, cr
+  uint32_t ota_fl_bw = 0;
+  uint8_t ota_fl_sf = 0;
+  uint8_t ota_fl_cr = 0;
+  uint8_t ota_airtime = 10;          // `ota config airtime`: % of the duty budget OTA may use; 0 = off
+  char ota_region[31] = {};           // `ota config region`: flood scope of OTA packets sent ('' = unscoped)
 
 private:
   // PowerSaving variant
@@ -274,6 +292,37 @@ private:
   };
   RoomPrefs room;
 
+  class OtaPrefs : public ConfigSerializer {
+    NodePrefs* _parent;
+  protected:
+    void structure() override {
+      def("fetch", _parent->ota_autofetch);
+      def("install", _parent->ota_autoinstall);
+      def("ckpt", _parent->ota_checkpoint_blocks);
+      def("adv", _parent->ota_advert_interval);
+      def("hops", _parent->ota_max_hops);
+      def("push", _parent->ota_push);
+      def("host", (void*)_parent->ota_host_mid, 4);
+      def("serve", _parent->ota_serve);
+      def("region", _parent->ota_region, sizeof(_parent->ota_region));
+      def("air", _parent->ota_airtime);
+      def("flf", _parent->ota_fl_khz);
+      def("flb", _parent->ota_fl_bw);
+      def("fls", _parent->ota_fl_sf);
+      def("flc", _parent->ota_fl_cr);
+      def("keys", _parent->ota_signer_count);
+      // one entry per key: a 32-byte key is 64 hex chars, the 4-key array (256) would overflow the
+      // serializer's CONFIG_MAX_TOKEN_LEN (128) and fail to load
+      def("k0", (void*)_parent->ota_signers[0], 32);
+      def("k1", (void*)_parent->ota_signers[1], 32);
+      def("k2", (void*)_parent->ota_signers[2], 32);
+      def("k3", (void*)_parent->ota_signers[3], 32);
+    }
+  public:
+    OtaPrefs(NodePrefs* parent) : _parent(parent) { }
+  };
+  OtaPrefs ota;
+
   DynamicConfigSerializer custom;
 
 protected:
@@ -293,11 +342,12 @@ protected:
     def("repeat", repeat);
     def("room", room);
     def("power", power);
+    def("ota", ota);
     def("custom", custom);
   }
 
 public:
-  NodePrefs() : ConfigSerializer(), bridge(this), gps(this), radio(this), power(this), repeat(this), room(this), custom(&radio) {
+  NodePrefs() : ConfigSerializer(), bridge(this), gps(this), radio(this), power(this), repeat(this), room(this), ota(this), custom(&radio) {
     node_name[0] = 0;
     password[0] = 0;
     guest_password[0] = 0;
@@ -386,6 +436,9 @@ class CommonCLI {
   mesh::RTCClock* getRTCClock() { return _rtc; }
   void savePrefs();
   void loadPrefsInt(FILESYSTEM* _fs, const char* filename);
+#if defined(ENABLE_OTA)
+  void syncOtaConfigFromPrefs();   // persisted OTA policy + signer allowlist -> running OtaContext
+#endif
 
   void handleRegionCmd(char* command, char* reply);
   void handleGetCmd(uint32_t sender_timestamp, char* command, char* reply);

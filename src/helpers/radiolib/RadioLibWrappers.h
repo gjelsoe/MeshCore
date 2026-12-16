@@ -131,6 +131,10 @@ public:
   }
 
   virtual void setParams(float freq, float bw, uint8_t sf, uint8_t cr) = 0;
+  // Change the modem settings while running (OTA fastlane): go to standby first — the modem takes these
+  // settings in standby, and a receiver left armed keeps listening on the old ones — then the next loop
+  // re-arms reception with the new settings. Not while a packet is being sent (returns false).
+  bool retune(float freq, float bw, uint8_t sf, uint8_t cr);
   uint32_t getRngSeed();
   void setTxPower(int8_t dbm);
 

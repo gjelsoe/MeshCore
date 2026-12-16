@@ -1,6 +1,9 @@
 #include "MyMesh.h"
 #include <helpers/UTF8Helpers.h>
 #include <algorithm>
+#if defined(ENABLE_OTA)
+  #include <helpers/ota/OtaContext.h>
+#endif
 
 #define REPLY_DELAY_MILLIS          1500
 #define PUSH_NOTIFY_DELAY_MILLIS    2000
@@ -798,7 +801,33 @@ void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, ui
   }
 }
 
+#if defined(ENABLE_OTA)
+// Radio drivers built on RadioLibWrapper retune via standby (see RadioLibWrapper::retune); others just set.
+template <class R>
+static auto fl_retune(R& r, float f, float bw, uint8_t sf, uint8_t cr, int) -> decltype(r.retune(f, bw, sf, cr)) {
+  return r.retune(f, bw, sf, cr);
+}
+template <class R>
+static bool fl_retune(R& r, float f, float bw, uint8_t sf, uint8_t cr, long) { r.setParams(f, bw, sf, cr); return true; }
+
+bool MyMesh::otaFastLaneRadio(bool on, float freq, float bw, uint8_t sf, uint8_t cr) {
+  if (isTransmitting()) return false;                    // let the packet on the air finish first
+  if (on) {
+    if (set_radio_at || revert_radio_at) return false;   // `tempradio` is in use: leave the radio alone
+    if (!fl_retune(radio_driver, freq, bw, sf, cr, 0)) return false;
+    _prefs.getRadioPrefs()->applyRxPowerSaving(sf, bw);
+  } else {
+    if (!fl_retune(radio_driver, _prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr, 0)) return false;
+    _prefs.getRadioPrefs()->applyRxPowerSaving(_prefs.sf, _prefs.bw);
+  }
+  return true;
+}
+#endif
+
 void MyMesh::applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) {
+#if defined(ENABLE_OTA)
+  mesh::ota::ota_ctx().fastlane.abort(0);   // an operator's `tempradio` wins over an OTA fastlane
+#endif
   set_radio_at = futureMillis(2000); // give CLI reply some time to be sent back, before applying temp radio params
   pending_freq = freq;
   pending_bw = bw;

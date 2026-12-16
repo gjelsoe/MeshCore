@@ -1,14 +1,262 @@
 #include "Mesh.h"
 //#include <Arduino.h>
+#if defined(ENABLE_OTA)
+#include "helpers/ota/OtaContext.h"   // OTA mesh-integration is centralized here so every role gets it
+#include "helpers/ota/OtaProtocol.h"  // decode_adv -> the `ota neighbors` discovery table
+#include "helpers/ota/OtaSelf.h"      // ota_self_firmware -> auto-advertise our own image
+#include "helpers/ota/OtaBootGuard.h" // ESP32 app-level rollback of an unconfirmed update
+#include "helpers/TransportKeyStore.h" // TransportKey: region transport code for `ota config region`
+#ifndef OTA_ANNOUNCE_BOOT_MS
+#define OTA_ANNOUNCE_BOOT_MS      8000UL      // first self-advert ~8 s after boot (settled, but quick to discover)
+#endif
+#ifndef OTA_ANNOUNCE_BURST
+#define OTA_ANNOUNCE_BURST        4           // a few closely-spaced boot adverts so co-booting peers catch one
+#endif
+#ifndef OTA_ANNOUNCE_BURST_MS
+#define OTA_ANNOUNCE_BURST_MS     20000UL     // spacing during the boot burst (~1 min total), then ...
+#endif
+// ... then re-announce at a FIXED cadence so a long-running node stays discoverable (a fresh `ota ls`
+// neighbour eventually sees it, not at boot only). The cadence is OtaManager::advert_mins() minutes (default
+// 24h, runtime-tunable via `ota config advert` + persisted; 0 = disabled = boot burst only). The beacon is
+// tiny + lowest-priority + duty-gated, so even a frequent cadence is cheap.
+#ifndef OTA_ANNOUNCE_DISABLED_POLL_MS
+#define OTA_ANNOUNCE_DISABLED_POLL_MS  600000UL  // when periodic advert is off, re-check config every 10 min
+#endif
+#endif
 
 namespace mesh {
 
+#if defined(ENABLE_OTA)
+// Adapter so the portable OtaManager can emit packets through the mesh (lowest priority, hop-capped).
+void Mesh::otaSendAdapter(void* ctx, const uint8_t* msg, uint16_t len, bool /*flood*/) {
+  Mesh* m = (Mesh*)ctx;
+  Packet* p = m->createOtaPacket(msg, len);
+  if (p) m->sendOtaFlood(p);
+}
+
+// Runtime OTA flood reach (`ota config hops`, persisted in NodePrefs): accept packets up to N hops away and
+// relay those still under N hops. 0 = direct only. Overridable per-role by subclassing.
+uint8_t Mesh::getOtaHopLimit() const { return ota::ota_ctx().manager.max_hops(); }
+
+// Live outbound-queue depth for OTA backpressure (all queued packets: real traffic always goes first, so a
+// long queue of any kind means an OTA answer would only arrive late).
+// The OTA airtime share (`ota config airtime`) counts as backlog too: with no room for one more full packet
+// the manager defers serving, exactly as with a long queue, and the fetcher simply retries later.
+uint16_t Mesh::otaBacklogAdapter(void* ctx) {
+  Mesh* m = (Mesh*)ctx;
+  ota::OtaAirtime& a = ota::ota_ctx().air;
+  if (a.limited() && !ota::ota_ctx().fastlane.on_lane()
+      && !a.allow(m->_ms->getMillis(), m->_radio->getEstAirtimeFor(MAX_TRANS_UNIT)))
+    return OTA_SERVE_MAX_BACKLOG;
+  return (uint16_t)m->_mgr->getOutboundTotal();
+}
+
+// `ota config fastlane`: handshake messages go zero-hop (never relayed, highest priority — they are few and
+// the switch waits for them to be on the air).
+void Mesh::otaFlSendAdapter(void* ctx, const uint8_t* msg, uint16_t len) {
+  Mesh* m = (Mesh*)ctx;
+  Packet* p = m->createOtaPacket(msg, len);
+  if (p) m->sendZeroHop(p);
+}
+
+bool Mesh::otaFlRadioAdapter(void* ctx, const ota::FastLanePreset* p) {
+  Mesh* m = (Mesh*)ctx;
+  if (!p) return m->otaFastLaneRadio(false, 0, 0, 0, 0);
+  return m->otaFastLaneRadio(true, p->freq_khz / 1000.0f, p->bw_hz / 1000.0f, p->sf, p->cr);
+}
+
+// `ota config airtime`: charge one OTA transmission (own or relayed) to the OTA share of this node's duty
+// budget. Over budget -> false: the packet is not sent (OTA is best-effort; requests are retried).
+bool Mesh::otaAirtimeTake(const Packet* pkt) {
+  ota::OtaAirtime& a = ota::ota_ctx().air;
+  if (ota::ota_ctx().fastlane.on_lane()) {   // own side channel: the OTA share is for the main channel
+    a.spend(_radio->getEstAirtimeFor(pkt->getRawLength()));
+    return true;
+  }
+  return a.take(_ms->getMillis(), _radio->getEstAirtimeFor(pkt->getRawLength()));
+}
+
+static_assert(OTA_SEEN_TTL_MS < OTA_RETRY_MIN_MS, "OTA dedup TTL must be shorter than the minimum fetcher retry");
+
+bool Mesh::otaHasSeen(const Packet* pkt) {
+  uint8_t hb[MAX_HASH_SIZE];
+  pkt->calculatePacketHash(hb);
+  uint32_t h; memcpy(&h, hb, 4);
+  if (h == 0) h = 1;                                  // 0 marks an empty slot
+  unsigned long now = _ms->getMillis();
+  for (int i = 0; i < OTA_SEEN_SLOTS; i++) {
+    if (_ota_seen[i].h == h && (now - _ota_seen[i].at) < OTA_SEEN_TTL_MS) return true;
+  }
+  _ota_seen[_ota_seen_i].h = h; _ota_seen[_ota_seen_i].at = now;   // ring: oldest entry is overwritten
+  _ota_seen_i = (uint8_t)((_ota_seen_i + 1) % OTA_SEEN_SLOTS);
+  return false;
+}
+#endif
+
 void Mesh::begin() {
   Dispatcher::begin();
+#if defined(ENABLE_OTA)
+  uint32_t my_tid = 0;
+  #ifdef MOTA_TARGET_ID
+    my_tid = (uint32_t)(MOTA_TARGET_ID);   // sha2-256:4(env name), injected by build.sh
+  #endif
+  const char* my_hw = "";
+  #ifdef MOTA_HW_ID
+    my_hw = MOTA_HW_ID;                     // human-readable hardware tag (per-variant), for the apply hw gate
+  #endif
+  ota::bootguard_on_boot();                 // no-op if the early hook already ran; may roll back + restart
+  ota::ota_ctx().begin(my_tid, Mesh::otaSendAdapter, this, my_hw);   // also sets the platform apply codec
+  ota::ota_ctx().manager.set_blocked_mid(ota::bootguard_rejected_mid());   // never auto-refetch a rolled-back fw
+  ota::ota_ctx().manager.set_seeder_id(self_id.pub_key);      // node id (pubkey[0:4]) for advert seeder count
+  ota::ota_ctx().manager.set_node_pub(self_id.pub_key);       // OTA_NUDGE addresses us by pubkey prefix
+  ota::ota_ctx().manager.set_backlog_fn(Mesh::otaBacklogAdapter, this);   // OTA serve backpressure
+  ota::ota_ctx().air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
+  ota::ota_ctx().fastlane.begin(Mesh::otaFlSendAdapter, Mesh::otaFlRadioAdapter, this, self_id.pub_key);
+  ota::ota_ctx().fastlane.supported = otaFastLaneSupported();
+  _next_ota_announce = futureMillis(OTA_ANNOUNCE_BOOT_MS);    // advertise our own fw shortly after boot
+#endif
 }
 
 void Mesh::loop() {
   Dispatcher::loop();
+#if defined(ENABLE_OTA)
+  // Deferred apply-reboot: a verified `ota applydelta` approves the update but does NOT reboot inline,
+  // so its "verified; applying" reply can be delivered first (over LoRa that reply is the operator's
+  // only confirmation the apply started). Reboot once that reply has actually been transmitted (the
+  // outbound queue drains) after a short grace to let it be queued, with a hard cap for a busy node
+  // whose queue never idles.
+  {
+    ota::OtaContext& oc = ota::ota_ctx();
+    // `ota install` (OtaCli) only requests the install; verify + approve here, at the top of the loop, never
+    // inside packet reception (its stack is too deep for the SHA-256/Ed25519 verification on nRF52).
+    if (oc.install_requested) {
+      oc.install_requested = false;
+      if (!oc.apply_pending && oc.manager.fetchState() == ota::OtaManager::COMPLETE && !oc.manager.hosting()) {
+        char msg[100];
+#if defined(OTA_TRACE) && defined(NRF52_PLATFORM)
+        char tb[56]; snprintf(tb, sizeof tb, "install: stack free min=%u words (before)",
+                              (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+        OTA_MARK(tb);
+#endif
+        oc.apply_fetched(msg);   // sets apply_pending on success, else last_refusal (shown by `ota status`)
+#if defined(OTA_TRACE) && defined(NRF52_PLATFORM)
+        snprintf(tb, sizeof tb, "install: stack free min=%u words (after)",
+                 (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+        OTA_MARK(tb);
+        OTA_MARK(msg);
+#endif
+      }
+    }
+    if (oc.apply_pending) {
+      if (oc.apply_at == 0) {
+        oc.apply_at = futureMillis(1500);
+        oc.apply_hard = futureMillis(15000);
+      } else if (millisHasNowPassed(oc.apply_at) &&
+                 (_mgr->getOutboundTotal() == 0 || millisHasNowPassed(oc.apply_hard))) {
+        ota::bootguard_arm(oc.manager.fetchManifestId());   // trial the new slot; roll back if unconfirmed
+        ota::ota_reboot_to_apply();          // does not return
+      }
+    }
+  }
+  if (millisHasNowPassed(_next_ota_tick)) {
+    // one-shot on first tick: resume an interrupted fetch left staged in flash before a reboot. Only adopt
+    // a PARTIAL container (continue fetching the holes); a COMPLETE one is left for manual/auto-install,
+    // not re-adopted at boot. requestMissing() (inside resumeStaged) drives the rest via REQ/DATA.
+    if (!_ota_resumed) {
+      _ota_resumed = true;
+      ota::OtaContext& oc = ota::ota_ctx();
+      // a mota hosted for other nodes (`ota host`) is served again (re-verified; any codec/target)
+      if (oc.host_set() && oc.manager.fetchState() == ota::OtaManager::IDLE) oc.manager.host_adopt(oc.host_mid);
+      if (oc.manager.fetchState() == ota::OtaManager::IDLE && oc.manager.resumeStaged(nullptr, true)
+          && oc.manager.fetchState() == ota::OtaManager::COMPLETE) {
+        oc.manager.reset_session();        // don't auto-adopt a complete staged container on boot
+      }
+    }
+    // Retry pacing follows the real radio: airtime of a full packet, stretched by the duty-cycle budget
+    // (a packet waits budget_factor x its airtime before the next TX), so slow presets retry slower.
+    ota::ota_ctx().air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
+    ota::ota_ctx().manager.set_tx_paused(ota::ota_ctx().fastlane.holding_fetch()
+        || (ota::ota_ctx().air.limited() && !ota::ota_ctx().fastlane.on_lane()
+            && !ota::ota_ctx().air.allow(_ms->getMillis(), _radio->getEstAirtimeFor(MAX_TRANS_UNIT))));
+    ota::ota_ctx().manager.set_airtime_ms(
+        (uint32_t)(_radio->getEstAirtimeFor(MAX_TRANS_UNIT) * (1.0f + getAirtimeBudgetFactor())));
+    ota::ota_ctx().manager.set_clock(_ms->getMillis());   // for discovery jitter/ages + the pending-query timer
+    ota::ota_ctx().manager.loop();         // re-request still-missing OTA blocks + fire scheduled queries
+    // boot guard: confirm a trial image after enough uptime + proof the radio works, else roll back
+    ota::bootguard_loop(_ms->getMillis(), getNumRecvFlood() + getNumRecvDirect());
+    // a folder host that went away without `ota folder off` (tab closed, cable pulled): stop offering it
+    if (ota::ota_ctx().folder_link_lost()) ota::ota_ctx().manager.announce();
+    // once the running image is confirmed: keep serving the delta that produced it (still in the running
+    // slot on ESP32), so neighbours on the old firmware fetch the small delta from us; beacon it right away
+    if (!_ota_tail_tried && !ota::bootguard_pending()) {
+      _ota_tail_tried = true;
+      if (ota::ota_open_tail(ota::ota_ctx())) ota::ota_ctx().manager.announce();
+    }
+    _next_ota_tick = futureMillis(3000);
+  }
+  // fastlane handshake: every pass, not on the 3 s tick (GO repeats, switch and pings are timed in seconds)
+  ota::ota_ctx().fastlane.loop(_ms->getMillis(), ota::ota_ctx().manager, _mgr->getOutboundTotal() == 0);
+  if (ota::ota_ctx().fastlane.holding_fetch()) ota::ota_ctx().manager.set_tx_paused(true);   // (tick resets it)
+  ota::ota_ctx().manager.set_retry_cap(ota::ota_ctx().fastlane.on_lane() ? FL_RETRY_CAP_MS : 0);
+  ota::ota_ctx().manager.set_solo(ota::ota_ctx().fastlane.on_lane());
+  ota::ota_ctx().manager.set_packet_ms(_radio->getEstAirtimeFor(MAX_TRANS_UNIT));   // current preset (lane or main)
+  ota::ota_ctx().manager.poll(_ms->getMillis());   // a held REQ_PROOF goes out on time, not at the next tick
+  if (millisHasNowPassed(_next_ota_announce)) {   // auto-advertise so peers discover us (tiny beacon)
+    ota::OtaContext& oc = ota::ota_ctx();
+    bool in_burst = _ota_announce_count < OTA_ANNOUNCE_BURST;
+    uint32_t mins = oc.manager.advert_mins();     // periodic cadence in minutes; 0 = disabled (boot burst only)
+    if (in_burst || mins != 0) {
+      // To be discoverable as a source of our OWN firmware, set up flash-backed self-serve once; then the
+      // beacon (announce) advertises our served set and peers can QUERY + fetch it.
+      if (!oc.serving) oc.serving = ota::ota_serve_self(oc, 0);
+      oc.manager.announce();
+      if (_ota_announce_count < 250) _ota_announce_count++;
+    }
+    // Re-arm: tight spacing during the boot burst; afterwards the fixed cadence (default 24h). When periodic
+    // advert is disabled (0), re-check on a slow timer so a later `ota config advert <mins>` takes effect live.
+    uint32_t gap = in_burst       ? OTA_ANNOUNCE_BURST_MS
+                 : (mins != 0)    ? mins * 60000UL
+                                  : OTA_ANNOUNCE_DISABLED_POLL_MS;
+    _next_ota_announce = futureMillis(gap);
+  }
+  ota::ota_ctx().manager.host_step();       // `ota host`: copy the next few hundred bytes from the folder
+  {   // auto-install (once per COMPLETE fetch): only signed images, and apply_fetched enforces trust
+    ota::OtaContext& oc = ota::ota_ctx();
+    if (oc.fastlane.busy()) {
+      // not while on (or leaving) the fastlane: the install blocks the loop (ESP32 writes the whole slot), so
+      // FL_DONE would only go out after it — seen on hardware: the seeder had already given up (30 s idle).
+      // Back on the main channel, the next pass installs.
+    } else if (oc.manager.fetchState() != ota::OtaManager::COMPLETE || oc.manager.hosting()) {   // hosted: for others
+      _ota_autoinstall_tried = false;
+      if (oc.manager.fetchState() != ota::OtaManager::FAILED) oc.last_refusal[0] = 0;   // keep a FAILED reason
+    } else if (!_ota_autoinstall_tried && !oc.apply_pending && oc.manager.oneshot_install()
+               && memcmp(oc.manager.fetchManifestId(), oc.manager.oneshot_mid(), 4) == 0
+               && !ota::bootguard_pending()
+               && !ota::bootguard_rejected(oc.manager.fetchManifestId())
+               // a nudged update must be signed (apply_fetched then refuses an untrusted signer); an admin
+               // `ota update` installs like a manual `ota install`
+               && (!oc.manager.oneshot_trusted_only() || oc.manager.fetched_is_signed())
+               // the node's owner decides, not the sender: with `autoinstall off` a nudge only fetches, and the
+               // install waits for `ota install` (local or remote admin). `ota update` is local consent: installs.
+               && (!oc.manager.oneshot_trusted_only() || oc.autoinstall == ota::OtaContext::AUTOINSTALL_TRUSTED)) {
+      _ota_autoinstall_tried = true;
+      oc.manager.clear_oneshot();
+      char msg[100];
+      oc.apply_fetched(msg);   // hw / base / signature / allowlist gates; arms + sets apply_pending if all pass
+    } else if (!_ota_autoinstall_tried && !oc.apply_pending
+               && oc.autoinstall == ota::OtaContext::AUTOINSTALL_TRUSTED
+               // a targeted fetch-only request (`ota update <mid> fetch`, nudge `fetch`) is not installed here
+               && !(oc.manager.oneshot_active() && !oc.manager.oneshot_install()
+                    && memcmp(oc.manager.fetchManifestId(), oc.manager.oneshot_mid(), 4) == 0)
+               && oc.manager.fetched_is_signed()
+               && !ota::bootguard_pending()                                      // finish the current trial first
+               && !ota::bootguard_rejected(oc.manager.fetchManifestId())) {      // never auto-reinstall a rollback
+      _ota_autoinstall_tried = true;
+      char msg[100];
+      oc.apply_fetched(msg);   // arms + sets apply_pending only if signed & allowlisted; refused otherwise
+    }
+  }
+#endif
 }
 
 bool Mesh::allowPacketForward(const mesh::Packet* packet) { 
@@ -323,6 +571,45 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       }
       break;
 
+#if defined(ENABLE_OTA)
+    case PAYLOAD_TYPE_OTA: {
+      uint8_t n = pkt->getPathHashCount();   // hops travelled to reach us (flood path-hash count)
+      // Accept-gate (duty-cycle horizon): ignore OTA from further than our hop limit — neither process nor
+      // relay it. 0 = only directly-received OTA. Runtime-tunable via `ota config hops`.
+      if (n > getOtaHopLimit()) break;
+      // ALWAYS process every accepted copy: OTA handlers are idempotent, and "eventually reliable" retries
+      // deliberately re-send IDENTICAL requests — if we gated processing on hasSeen(), the dedup would
+      // suppress those retries and the transfer could never recover from a lost reply. hasSeen() is used
+      // ONLY to avoid re-flooding the same packet more than once.
+      // fastlane handshake (`ota config fastlane`): zero-hop only; not for the engine, never relayed
+      if (ota::is_fl_type(ota::ota_msg_type(pkt->payload, pkt->payload_len))) {
+        if (n == 0 && pkt->isRouteDirect())
+          ota::ota_ctx().fastlane.on_message(pkt->payload, pkt->payload_len, _ms->getMillis(), ota::ota_ctx().manager);
+        break;
+      }
+      ota::ota_ctx().fastlane.note_ota_rx(_ms->getMillis());
+      bool seen = otaHasSeen(pkt);         // OTA-only cache (expires), NOT the shared mesh table
+      ota::ota_ctx().manager.set_clock(_ms->getMillis());                 // discovery jitter/ages
+      ota::ota_ctx().manager.on_message(pkt->payload, pkt->payload_len);  // central OTA receive (beacon/query/
+                                                                         // have/manifest/data/proof; all roles)
+      ota::ota_ctx().track_session(ota::ota_ctx().manager.fetchState(), _ms->getMillis());
+      onOtaRecv(pkt);                                                     // optional per-example hook
+      // Re-flood at the LOWEST priority and only while still under the hop limit, so OTA never competes with
+      // mesh traffic. The free-pool guard keeps heavy OTA from monopolising the shared packet pool — dropping
+      // a relay is safe (OTA is best-effort; the source retries).
+      if (!seen && pkt->isRouteFlood() && !pkt->isMarkedDoNotRetransmit()
+          && n < getOtaHopLimit()
+          && (n + 1) * pkt->getPathHashSize() <= MAX_PATH_SIZE
+          && _mgr->getFreeCount() > OTA_FWD_MIN_FREE
+          && allowPacketForward(pkt)
+          && otaAirtimeTake(pkt)) {        // last: charge only a relay that really goes out
+        self_id.copyHashTo(&pkt->path[n * pkt->getPathHashSize()], pkt->getPathHashSize());
+        pkt->setPathHashCount(n + 1);
+        action = ACTION_RETRANSMIT_DELAYED(OTA_TX_PRIORITY, getRetransmitDelay(pkt));
+      }
+      break;
+    }
+#endif
     default:
       MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): unknown payload type, header: %d", getLogDateTime(), (int) pkt->header);
       // Don't flood route unknown packet types!   action = routeRecvPacket(pkt);
@@ -633,6 +920,44 @@ Packet* Mesh::createControlData(const uint8_t* data, size_t len) {
 
   return packet;
 }
+
+#if defined(ENABLE_OTA)
+Packet* Mesh::createOtaPacket(const uint8_t* data, size_t len) {
+  if (len > sizeof(Packet::payload)) return NULL;
+  Packet* packet = obtainNewPacket();
+  if (packet == NULL) {
+    MESH_DEBUG_PRINTLN("%s Mesh::createOtaPacket(): error, packet pool empty", getLogDateTime());
+    return NULL;
+  }
+  packet->header = (PAYLOAD_TYPE_OTA << PH_TYPE_SHIFT);  // ROUTE_TYPE_* set by sendOtaFlood
+  memcpy(packet->payload, data, len);
+  packet->payload_len = len;
+  return packet;
+}
+
+void Mesh::sendOtaFlood(Packet* packet, uint32_t delay_millis) {
+  packet->header &= ~PH_ROUTE_MASK;
+  const ota::OtaRegion& rg = ota::ota_ctx().region;
+  if (rg.active()) {
+    // `ota config region`: scoped like any other region flood, so repeaters that only relay scoped floods
+    // pass it on (relays keep the code). Same code as RegionMap + TransportKey give for that region.
+    TransportKey k;
+    memcpy(k.key, rg.key, sizeof(k.key));
+    packet->header |= ROUTE_TYPE_TRANSPORT_FLOOD;
+    packet->transport_codes[0] = k.calcTransportCode(packet);
+    packet->transport_codes[1] = 0;
+  } else {
+    packet->header |= ROUTE_TYPE_FLOOD;
+  }
+  packet->setPathHashSizeAndCount(1, 0);
+  if (!otaAirtimeTake(packet)) {   // OTA share of the duty budget used up: drop (the peer retries)
+    releasePacket(packet);
+    return;
+  }
+  otaHasSeen(packet);         // mark as sent, in case it floods back to us (OTA-only cache)
+  sendPacket(packet, OTA_TX_PRIORITY, delay_millis);
+}
+#endif
 
 void Mesh::sendFlood(Packet* packet, uint32_t delay_millis, uint8_t path_hash_size) {
   if (packet->getPayloadType() == PAYLOAD_TYPE_TRACE) {
