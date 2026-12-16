@@ -1177,6 +1177,12 @@ void MyMesh::begin(FILESYSTEM *fs) {
   _filter.load(*_fs);   // packet filter rules
 #endif
 
+#if defined(REPORT_ENGINE)
+  _scriptLoad();                          // report rules + boot message
+  _nextBootMsg    = futureMillis(15000);  // boot message once the radio is ready
+  _nextScriptEval = futureMillis(60000);  // rules are evaluated every 60 s
+#endif
+
   // establish default-scope
   {
     RegionEntry* r = region_map.getDefaultRegion();
@@ -1679,6 +1685,12 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, ClientInfo* sender, char *
     const char* filter_args = (command[6] == ' ') ? command + 7 : "";
     _filter.handleCommand(filter_args, reply, *_fs, sender);
 #endif
+#if defined(REPORT_ENGINE)
+  } else if (strncmp(command, "report", 6) == 0 && (command[6] == ' ' || command[6] == '\0')) {
+    const char* arg = command + 6;
+    while (*arg == ' ') arg++;
+    scriptHandleCommand(arg, reply, sender);
+#endif
   } else{
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
   }
@@ -1830,6 +1842,21 @@ void MyMesh::loop() {
     next_batt_check = futureMillis(BATT_FWD_CHECK_INTERVAL_MS);
     checkBattForwarding();
   }
+
+#if defined(REPORT_ENGINE)
+  if (_nextBootMsg && millisHasNowPassed(_nextBootMsg)) {
+    _nextBootMsg = 0;
+    _scriptSendBootMessage();
+  }
+  if (_nextScriptEval && millisHasNowPassed(_nextScriptEval)) {
+    _nextScriptEval = futureMillis(60000);
+    _scriptEvaluate();
+  }
+  if (_scriptRulesDirty) {   // deferred save, keeps the CLI from blocking on flash writes
+    _scriptRulesDirty = false;
+    _scriptSave();
+  }
+#endif
 
   uint32_t curr = getRTCClock()->getCurrentTime();
   if (curr >= last_read_time + SENSOR_READ_INTERVAL_SECS) {

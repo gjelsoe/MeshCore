@@ -38,6 +38,11 @@
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
 
+// Report engine: -D REPORT_ENGINE to enable, leave undefined to leave it out
+#if defined(REPORT_ENGINE)
+  #include "ReportEngine.h"
+#endif
+
 // PowerSaving variant
 // Packet filter engine: -D PACKET_FILTER=1 to enable, -D PACKET_FILTER=0 (or undefined) to leave it out
 #if PACKET_FILTER
@@ -129,6 +134,22 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   // PowerSaving variant
 #if PACKET_FILTER
   ChannelFilter _filter;   // packet filter rules (two profiles), persisted in /filter_rules.json
+#endif
+#if defined(REPORT_ENGINE)
+  // Report engine (rules + boot message), persisted in /report_rules.json
+  ScriptRule    _scriptRules[MAX_SCRIPT_RULES];
+  uint8_t       _scriptRuleCount  = 0;
+  unsigned long _nextScriptEval   = 0;
+  bool          _scriptRulesDirty = false;
+  BootConfig    _bootConfig       = {};
+  unsigned long _nextBootMsg      = 0;
+  bool          _batt_fwd_report  = false;  // report on battery fwd state changes
+  bool          _batt_fwd_last    = false;  // last known batt_fwd_suspended state
+  void _scriptLoad();
+  void _scriptSave();
+  void _scriptSendMessage(const ScriptRule& rule, const char* text);
+  void _scriptSendBootMessage();
+  void _scriptEvaluate();
 #endif
 #if defined(WITH_RS232_BRIDGE)
   RS232Bridge bridge;
@@ -265,6 +286,9 @@ public:
   // PowerSaving variant
   void handleCommand(uint32_t sender_timestamp, ClientInfo* sender, char* command, char* reply);
   void loop();
+#if defined(REPORT_ENGINE)
+  void scriptHandleCommand(const char* arg, char* reply, ClientInfo* sender = nullptr);
+#endif
 
 #if defined(WITH_BRIDGE)
   void setBridgeState(bool enable) override {
