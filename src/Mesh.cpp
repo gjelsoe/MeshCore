@@ -165,6 +165,10 @@ void Mesh::loop() {
     if (!_ota_resumed) {
       _ota_resumed = true;
       ota::OtaContext& oc = ota::ota_ctx();
+      // nRF52: an update the bootloader refused last time (still staged, approval consumed, we still run its
+      // base) is blocked from automatic installs, so it is not fetched + installed again in a reboot loop
+      uint8_t failed_mid[4];
+      if (ota::ota_failed_install(oc, failed_mid)) oc.manager.set_blocked_mid(failed_mid);
       // a mota hosted for other nodes (`ota host`) is served again (re-verified; any codec/target)
       if (oc.host_set() && oc.manager.fetchState() == ota::OtaManager::IDLE) oc.manager.host_adopt(oc.host_mid);
       if (oc.manager.fetchState() == ota::OtaManager::IDLE && oc.manager.resumeStaged(nullptr, true)
@@ -238,7 +242,9 @@ void Mesh::loop() {
                && (!oc.manager.oneshot_trusted_only() || oc.manager.fetched_is_signed())
                // the node's owner decides, not the sender: with `autoinstall off` a nudge only fetches, and the
                // install waits for `ota install` (local or remote admin). `ota update` is local consent: installs.
-               && (!oc.manager.oneshot_trusted_only() || oc.autoinstall == ota::OtaContext::AUTOINSTALL_TRUSTED)) {
+               && (!oc.manager.oneshot_trusted_only() || oc.autoinstall == ota::OtaContext::AUTOINSTALL_TRUSTED)
+               // a nudge does not retry an update that already failed here (`ota update` / `ota install` still can)
+               && (!oc.manager.oneshot_trusted_only() || !oc.manager.blocked(oc.manager.fetchManifestId()))) {
       _ota_autoinstall_tried = true;
       oc.manager.clear_oneshot();
       char msg[100];
@@ -250,7 +256,8 @@ void Mesh::loop() {
                     && memcmp(oc.manager.fetchManifestId(), oc.manager.oneshot_mid(), 4) == 0)
                && oc.manager.fetched_is_signed()
                && !ota::bootguard_pending()                                      // finish the current trial first
-               && !ota::bootguard_rejected(oc.manager.fetchManifestId())) {      // never auto-reinstall a rollback
+               && !ota::bootguard_rejected(oc.manager.fetchManifestId())         // never auto-reinstall a rollback
+               && !oc.manager.blocked(oc.manager.fetchManifestId())) {            // ... nor a refused nRF52 apply
       _ota_autoinstall_tried = true;
       char msg[100];
       oc.apply_fetched(msg);   // arms + sets apply_pending only if signed & allowlisted; refused otherwise

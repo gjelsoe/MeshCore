@@ -125,13 +125,19 @@ OtaManager::ServeView* OtaManager::resolve(const uint8_t* mid) {
 // Load an external mota into the on-demand _srcv: read its manifest-minus-leaves + leaves[] from the
 // source into RAM, parse, and wire a payload reader that streams blocks from the source on REQ. (The
 // payload itself is NOT held in RAM — only the small head + the leaves, <=4 KB for <=1024 blocks.)
+bool OtaManager::srcLeaves() {
+  if (!_src_leaves) _src_leaves = (uint8_t*)malloc(OTA_PROOFGEN_SCRATCH);   // kept once allocated
+  return _src_leaves != nullptr;
+}
+
 bool OtaManager::loadSource(const ServeEntry& e) {
   const MotaDesc& d = e.desc;
+  if (!srcLeaves()) return false;
   if (d.leaves_off < 8) return false;
   if (e.is_fetch ? (_fetch == nullptr) : (e.src == nullptr)) return false;
   uint16_t mfl = (uint16_t)(d.leaves_off - 8);
   if (mfl == 0 || mfl > sizeof(_src_manifest)) return false;
-  if (d.block_count == 0 || (uint64_t)d.block_count * OTA_HASH_LEN > sizeof(_src_leaves)) return false;
+  if (d.block_count == 0 || (uint64_t)d.block_count * OTA_HASH_LEN > OTA_PROOFGEN_SCRATCH) return false;
   // read the manifest-minus-leaves + leaves[] from the backing — an external folder MotaSource, or (for a
   // completed download we re-seed) our own fetch store. Container offsets are absolute, so a store read
   // at the same offsets works identically.
@@ -171,7 +177,7 @@ void OtaManager::serveFetched() {
   if (!_fetch || _fstate != COMPLETE || _fbc == 0 || _floff < 8) return;
   uint16_t mfl = (uint16_t)(_floff - 8);
   if (mfl == 0 || mfl > sizeof(_src_manifest)) return;
-  if ((uint64_t)_fbc * OTA_HASH_LEN > sizeof(_src_leaves)) return;   // proof-gen scratch caps re-seed at <=512 blocks
+  if ((uint64_t)_fbc * OTA_HASH_LEN > OTA_PROOFGEN_SCRATCH) return;   // proof-gen scratch caps re-seed at <=512 blocks
   uint8_t head[OTA_SRC_MANIFEST_MAX];
   if (!_fetch->read(8, head, mfl)) return;
   MotaManifest m;
@@ -817,6 +823,13 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
     OTA_DBG("OTA: auto-fetched mota does not fit this node -> skipped\n");
     endManifestPhase(IDLE); return;
   }
+  // An automatic fetch never replaces a COMPLETE container that is hosted for other nodes or that an
+  // operator chose (pull / update / nudge, waiting for `ota install`): it stays a refused probe. Only another
+  // operator request for a specific mid may reuse the staging area then.
+  if (!_have_desired_mid && !_desired_target && !_os_active && _staged_ok && (hosting() || _staged_operator)) {
+    OTA_DBG("OTA: auto-fetch would replace a hosted / operator-chosen download -> skipped\n");
+    endManifestPhase(IDLE); return;
+  }
   uint32_t payload_size = rd_u32le(mf + MOTA_OFF_PAYLOAD_SIZE);
   uint8_t  bsl = mf[MOTA_OFF_BSL];
   uint32_t bs = 1u << bsl;
@@ -1066,7 +1079,7 @@ void OtaManager::finishTransfer() {
   if (!ok && _os_active && memcmp(_fid, _os_mid, 4) == 0) clear_oneshot();
   clearReassembly(); clearXSlots();
   _staged_ok = (_fstate == COMPLETE);
-  if (_staged_ok) memcpy(_staged_mid, _fid, 4);
+  if (_staged_ok) { memcpy(_staged_mid, _fid, 4); _staged_operator = operator_fetch(); }
   if (_fstate == COMPLETE) {
     if (!_adopt_intact) _fetch->finalize();          // commit (an adopted, already-final container needs none)
     serveFetched();                                  // re-seed (epidemic spread)
@@ -1471,7 +1484,7 @@ bool OtaManager::host_import(const uint8_t* mid, const char** err) {
   uint32_t leaves_off = 8 + MOTA_MFL, payload_off = leaves_off + bc * OTA_HASH_LEN;
   uint32_t total = payload_off + payload_size + 5;
   if (bc != d.block_count || payload_off != d.payload_off || total != d.total_size) { if (err) *err = "bad geometry"; return false; }
-  if ((uint64_t)bc * OTA_HASH_LEN > sizeof(_src_leaves)) { if (err) *err = "too large to serve (max 512 blocks)"; return false; }
+  if ((uint64_t)bc * OTA_HASH_LEN > OTA_PROOFGEN_SCRATCH) { if (err) *err = "too large to serve (max 512 blocks)"; return false; }
   bool is_full = (mf[MOTA_OFF_FLAGS] & MFLAG_FULL) != 0;
   if (!_fetch->plan_layout(is_full, rd_u32le(mf + MOTA_OFF_IMAGE_SIZE), payload_off, payload_size)) {
     if (err) *err = "does not fit the staging area";

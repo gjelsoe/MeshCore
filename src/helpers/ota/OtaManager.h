@@ -409,6 +409,8 @@ public:
   void set_blocked_mid(const uint8_t* mid) {
     _blocked = mid != nullptr; if (mid) for (int i = 0; i < 4; i++) _blocked_mid[i] = mid[i];
   }
+  // an update that failed to install here (rolled back / refused by the bootloader): never installed automatically
+  bool blocked(const uint8_t* mid) const { return _blocked && mid && memcmp(mid, _blocked_mid, 4) == 0; }
   uint32_t airtime_ms() const { return _air_ms; }
 
   // Codec compatibility: a node only fetches/accepts fw it can actually apply. CODEC_FULL is always
@@ -556,7 +558,11 @@ private:
   bool        _fetch_served = false;                 // we re-seed our last completed download (epidemic spread)
   MotaDesc    _fetch_desc;                            // its catalog descriptor (mid + region offsets)
   uint8_t     _src_manifest[OTA_SRC_MANIFEST_MAX];   // manifest-minus-leaves of the loaded source mota
-  uint8_t     _src_leaves[OTA_PROOFGEN_SCRATCH];     // leaves[] of the loaded source mota (<=512 blocks)
+  // leaves[] of the loaded source mota (<=512 blocks). Taken from the heap the first time this node serves
+  // a mota (folder relay, a completed download, `ota host`) and then kept: a node that never serves one
+  // does not carry the 4 KB in .bss.
+  uint8_t*    _src_leaves = nullptr;
+  bool        srcLeaves();                           // allocate on first use; false = out of memory
   uint8_t     _scratch[OTA_PROOFGEN_SCRATCH];        // proof-gen / fetch root-check working buffer
 
   // fetch
@@ -645,6 +651,7 @@ private:
   uint8_t    _probe_mid[4] = {0,0,0,0};
   bool       _adopt_intact = false;                 // resumeStaged found a complete, finalized container
   bool       _staged_ok = false;                    // the store holds a verified COMPLETE container (_staged_mid)
+  bool       _staged_operator = false;              // ... fetched on an operator request (pull / update / nudge)
   uint8_t    _staged_mid[4] = {0,0,0,0};
   void       endManifestPhase(FetchState st);       // manifest refused / never arrived (see probe_refused)
   HostState  _host_state = HOST_NONE;

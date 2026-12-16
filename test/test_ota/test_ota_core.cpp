@@ -2549,3 +2549,24 @@ TEST(OtaFastLane, ALostAckDoesNotCostTheAttempt) {
   EXPECT_EQ(r.ff.switches, 1); EXPECT_EQ(r.fs.switches, 1);
   EXPECT_EQ(r.ff.backs, 0) << "first attempt, no detour over the main channel";
 }
+
+// An advert must not replace a download the operator chose and has not installed yet, even when the advertised
+// image fits this node: it stays a refused probe (the chosen download is still COMPLETE and staged).
+TEST(OtaReview, AFittingAdvertKeepsTheOperatorChosenDownload) {
+  g_q.clear(); g_fit_calls = 0;
+  OtaManager server, client; OtaStoreRam<4096> store;
+  SendTo to_client{&client}, to_server{&server};
+  server.begin(0, sim_send, &to_client);
+  client.begin(SIM_TARGET_ID, sim_send, &to_server); client.set_fetch_store(&store);
+  MotaManifest m; ASSERT_TRUE(mota_parse(SIM_MOTA, SIM_MOTA_LEN, m));
+  server.serve(SIM_MOTA, SIM_MOTA_LEN); server.announce(); pump(client); client.queryAll(); pump(client);
+  client.pull(m.merkle_root, SIM_TARGET_ID, false, true); pump(client);   // operator pull, to install here
+  ASSERT_EQ(client.fetchState(), OtaManager::COMPLETE);
+  client.want(0); client.want_mid(nullptr);
+  client.set_autofetch(OtaManager::AUTOFETCH_ANY);                         // no fit check: the image fits
+  MotaManifest m1k; ASSERT_TRUE(mota_parse(SIM_MOTA_1K, SIM_MOTA_1K_LEN, m1k));
+  server.serve(SIM_MOTA_1K, SIM_MOTA_1K_LEN); server.announce(); pump(client); client.queryAll(); pump(client);
+  EXPECT_EQ(client.fetchState(), OtaManager::COMPLETE) << "the operator's download was replaced";
+  EXPECT_EQ(0, memcmp(client.fetchManifestId(), m.merkle_root, 4));
+  EXPECT_EQ(0, std::memcmp(store.data(), SIM_MOTA, SIM_MOTA_LEN));
+}

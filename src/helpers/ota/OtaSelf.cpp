@@ -250,8 +250,29 @@ bool ota_open_tail(OtaContext& c) {
   c.manager.set_static_source(&c.tail_src);
   return true;
 }
+
+bool ota_failed_install(OtaContext& c, uint8_t mid_out[4]) {
+  if (c.manager.fetchState() != OtaManager::IDLE) return false;   // the store is in use: nothing to look at
+  SelfFwInfo fi;
+  if (!ota_self_firmware(fi) || !fi.valid) return false;
+  if (!c.fetch_store.reopen()) return false;                       // no container staged
+  uint8_t mf[MOTA_MFL];
+  const bool ok = c.fetch_store.read(8, mf, MOTA_MFL);             // the fixed manifest follows MAGIC + total
+  c.fetch_store.clear();                                           // only looked: leave the store detached
+  if (!ok) return false;
+  static const uint8_t CONSUMED[4] = {0, 0, 0, 0};
+  if (memcmp(mf + MOTA_OFF_APPROVAL, CONSUMED, 4) != 0) return false;   // never handed to the bootloader
+  if (mf[MOTA_OFF_FLAGS] & MFLAG_FULL) return false;
+  if (memcmp(mf + MOTA_OFF_BASE_HASH, fi.body_hash, 8) != 0) return false;  // applied (we run its result)
+  memcpy(mid_out, mf + MOTA_OFF_ROOT, 4);
+  return true;
+}
 #else
 bool ota_open_tail(OtaContext& c) { (void)c; return false; }   // needs a flash store (ESP32 A/B, nRF52 staging)
+#endif
+
+#if !(defined(NRF52_PLATFORM) && defined(OTA_FLASH_STORE))
+bool ota_failed_install(OtaContext& c, uint8_t mid_out[4]) { (void)c; (void)mid_out; return false; }
 #endif
 
 } // namespace ota

@@ -291,9 +291,9 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
       }
       uint32_t age = (now - h->last_ms) / 1000; if (age > 99999) age = 99999;
       char ver[20]; ver_str(ver, sizeof ver, h->fw_version);
-      // What is this update for? "yours" if same target (hw+role) as us; else the target's env name when we
-      // know it (named locally from its 4-byte target_id — no string travels on the wire); else the raw
-      // target_id hex (an env this build's OtaTargets.h table doesn't know) or '?' for an unset target.
+      // What is this update for? "yours" if same target (hw+role) as us; else the raw target_id hex (the
+      // firmware only knows its own env name; `tools/mota/gen_targets.py <id>` names it on the host) or '?'
+      // for an unset target.
       char hwbuf[16];
       const char* fit;
       const char* env = ota_target_env_name(h->target_id);
@@ -721,6 +721,7 @@ static bool handle_dev(const char* d, char* reply, OtaContext& c) {
   if (strncmp(d, "stage ", 6) == 0) {
     uint32_t sz = parse_u32(d + 6);
     if (sz == 0 || sz > OTA_SERVE_BUF_SIZE) { sprintf(reply, "ERR size 1..%u", OTA_SERVE_BUF_SIZE); }
+    else if (!c.ensure_serve_buf()) { strcpy(reply, "ERR out of memory for the upload buffer"); }
     else { memset(c.serve_buf, 0xFF, sz); c.serve_expected = sz; c.serving = false;
            sprintf(reply, "OK stage %u bytes", (unsigned)sz); }
 
@@ -743,6 +744,7 @@ static bool handle_dev(const char* d, char* reply, OtaContext& c) {
       sprintf(reply, "OK serving self fw mid=%s (%u B, flash-backed) — peers can pull it", midhx, (unsigned)img);
     } else strcpy(reply, "ERR serve self (no EndF / image too big / OOM)");
   } else if (strncmp(d, "serve", 5) == 0) {
+    if (!c.serve_buf || c.serve_expected == 0) { strcpy(reply, "ERR nothing staged (ota dev stage first)"); return true; }
     c.serving = c.manager.serve(c.serve_buf, c.serve_expected);
     if (!c.serving) { strcpy(reply, "ERR serve (bad .mota)"); return true; }
     VerifyResult r = ota_verify(c.serve_buf, c.serve_expected, c.allow);
@@ -780,7 +782,7 @@ static bool handle_dev(const char* d, char* reply, OtaContext& c) {
       if (ota_apply_slot_info(&addr, &size)) sprintf(reply, "inactive slot addr=0x%X size=%u", (unsigned)addr, (unsigned)size);
       else strcpy(reply, "ERR no A/B slot (apply unsupported on this build)");
     } else if (strncmp(sub, "manifest", 8) == 0) {
-      if (ota_apply_set_manifest(c.serve_buf, c.serve_expected, c.allow, c.apply_st))
+      if (c.serve_buf && c.serve_expected && ota_apply_set_manifest(c.serve_buf, c.serve_expected, c.allow, c.apply_st))
         sprintf(reply, "manifest ok img=%u sig=%d trust=%d", (unsigned)c.apply_st.image_size, c.apply_st.sig_ok, c.apply_st.trusted);
       else strcpy(reply, "ERR manifest parse / not full-image / unsupported");
     } else if (strncmp(sub, "verify", 6) == 0) {

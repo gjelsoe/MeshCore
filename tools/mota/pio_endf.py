@@ -112,6 +112,25 @@ def _firmware_ident():
     return ml.FwIdent(fw_version=fw_version, target_id=target_id, hw_id=hw_id)
 
 
+def _max_app_size() -> int:
+    """The largest image the board's app region takes (ESP32: from the partition table, nRF52: board json)."""
+    try:
+        return int(env.BoardConfig().get("upload.maximum_size", 0))   # noqa: F821
+    except Exception:
+        return 0
+
+
+def _check_fits(name: str, size: int) -> int:
+    """PlatformIO checks the ELF size; the flashed image is that plus the EndF trailer. Refuse a build whose
+    stamped image no longer fits its app region (a SCons action returning non-zero fails the build)."""
+    cap = _max_app_size()
+    if cap and size > cap:
+        print(f"EndF: ERROR {name} is {size} bytes with the trailer, {size - cap} over the app region "
+              f"({cap} bytes): it would not boot / not fit. Leave OTA out of this env or make it smaller.")
+        return 1
+    return 0
+
+
 def _append_endf(source, target, env):           # raw .bin path (ESP32 / RP2040)
     path = str(target[0])
     with open(path, "rb") as f:
@@ -125,10 +144,22 @@ def _append_endf(source, target, env):           # raw .bin path (ESP32 / RP2040
               f"target={ident.target_id:#010x} hw='{ident.hw_id}' fw={ident.fw_version:#010x})")
     else:
         print(f"EndF: already present in {os.path.basename(path)} (no change)")
+    return _check_fits(os.path.basename(path), len(out))
+
+
+def _intelhex():
+    """intelhex is not in PlatformIO's own Python on a clean machine/runner: install it on first use."""
+    try:
+        from intelhex import IntelHex
+    except ImportError:
+        print("EndF: installing intelhex into PlatformIO's Python")
+        env.Execute(env.VerboseAction('"$PYTHONEXE" -m pip install -q intelhex', ""))   # noqa: F821
+        from intelhex import IntelHex
+    return IntelHex
 
 
 def _append_endf_hex(source, target, env):        # Intel-HEX path (nRF52: app for DFU/UF2)
-    from intelhex import IntelHex
+    IntelHex = _intelhex()
     path = str(target[0])
     ih = IntelHex(path)
     segs = ih.segments()
@@ -139,7 +170,8 @@ def _append_endf_hex(source, target, env):        # Intel-HEX path (nRF52: app f
     ident = _firmware_ident()
     out, h8 = ml.ensure_endf(body, ident)
     if len(out) == len(body):
-        print(f"EndF: already present in {os.path.basename(path)} (no change)"); return
+        print(f"EndF: already present in {os.path.basename(path)} (no change)")
+        return _check_fits(os.path.basename(path), len(body))
     trailer = out[len(body):]                      # the EndF trailer (60 bytes with identity)
     for i, b in enumerate(trailer):
         ih[app_end + i] = b                        # write it right after the app's last byte
@@ -147,9 +179,17 @@ def _append_endf_hex(source, target, env):        # Intel-HEX path (nRF52: app f
     print(f"EndF: appended to {os.path.basename(path)} at 0x{app_end:X} "
           f"(app=0x{app_start:X}.. body_len={len(body)} body_hash={h8.hex()} "
           f"target={ident.target_id:#010x} hw='{ident.hw_id}' fw={ident.fw_version:#010x})")
+    return _check_fits(os.path.basename(path), len(out))
 
 
 if _ota_enabled():
+    # the build's own env name, so `ota status` can name this node's target without a table of every env.
+    # A post script changes project sources through `projenv` (the clone they are compiled with).
+    try:
+        Import("projenv")  # noqa: F821
+        projenv.Append(CPPDEFINES=[("MOTA_ENV_NAME", env.StringifyMacro(env["PIOENV"]))])  # noqa: F821
+    except Exception:
+        pass   # no projenv (older PlatformIO): OtaTargets.h then just shows the id
     if _is_nrf52():
         env.AddPostAction("$BUILD_DIR/${PROGNAME}.hex", _append_endf_hex)  # noqa: F821
     else:

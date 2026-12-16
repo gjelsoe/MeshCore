@@ -2,6 +2,7 @@
 
 #include <stdio.h>          // snprintf (hw_id mismatch message)
 #include <string.h>         // strncmp/strncpy (hw_id)
+#include <stdlib.h>         // malloc (on-demand dev upload buffer)
 #include "OtaManager.h"
 #include "OtaStore.h"
 #include "SignerAllowlist.h"
@@ -61,7 +62,13 @@ struct OtaContext {
   OtaStoreRam<OTA_FETCH_BUF_SIZE> fetch_store;
 #endif
   SignerAllowlist allow;
-  uint8_t  serve_buf[OTA_SERVE_BUF_SIZE];
+  // `ota dev stage/recv/serve` upload buffer: taken from the heap on the first `ota dev stage` and then kept
+  // (a node that never uses the dev primitives does not carry the 16 KB in .bss).
+  uint8_t* serve_buf = nullptr;
+  bool ensure_serve_buf() {
+    if (!serve_buf) serve_buf = (uint8_t*)malloc(OTA_SERVE_BUF_SIZE);
+    return serve_buf != nullptr;
+  }
   uint32_t serve_expected = 0;   // size declared by `ota stage`
   bool     serving = false;      // manager.serve() succeeded
   // flash-backed self-serve: cached merkle leaves (heap, freed on re-serve) + assembled manifest of our

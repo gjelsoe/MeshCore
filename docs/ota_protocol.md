@@ -712,11 +712,11 @@ comes up on the normal radio settings.
 - **`target_id` vs `hw_id`** — complementary, not redundant: `target_id` is the fetch-routing key
   (hw + role + partition); `hw_id` is the human-readable brick-safety key (hardware only). Same board, two
   roles ⇒ same `hw_id`, different `target_id`.
-- **Naming a `target_id` locally:** only the 4-byte `target_id` ever travels on the wire. To show *which*
-  board/role a target is, a node (and `motatool`) reverse-looks-it-up in `src/helpers/ota/OtaTargets.h` —
-  a generated `target_id → env-name` table covering every `ENABLE_OTA` env (`tools/mota/gen_targets.py`,
-  resolved from `pio project config`). So `ota ls` can render `[Heltec_v3_repeater]` for a neighbour's
-  beacon without the string being transmitted. Unknown ids show as `other hw` / `N/A`.
+- **Naming a `target_id` locally:** only the 4-byte `target_id` ever travels on the wire. A build knows only
+  its own env name (`MOTA_ENV_NAME`, defined by `tools/mota/pio_endf.py`), so `ota status` names this node's
+  target and `ota ls` shows a neighbour's as `[hw <id>]` (or `yours`). On the host,
+  `tools/mota/gen_targets.py <id>` names an id (every `ENABLE_OTA` env, resolved from `pio project config`).
+  (A table of every env in the firmware cost ~16 KB of flash and was dropped.)
 - **`fw_version`:** packed comparable uint32 (`MAJOR<<24 | MINOR<<16 | PATCH<<8 | pre`); also self-described
   in EndF. `ota ls` decodes it for display and flags each update `[yours]` / `[other hw]` / `[?]` by
   comparing the advertised `target_id` to the node's own.

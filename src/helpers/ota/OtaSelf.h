@@ -29,5 +29,12 @@ bool ota_serve_self(OtaContext& c, uint32_t fw_version);   // target = this node
 // Sets c.tail_why on failure. Other platforms: false.
 bool ota_open_tail(OtaContext& c);
 
+// nRF52: the update the bootloader refused on the last attempt. The container is still staged, the
+// bootloader cleared its approval (APRV -> 00000000, it does that on a refusal and at its commit point), and
+// we still run the firmware it was built from, so it was NOT applied. Its mid goes into `mid_out`; the caller
+// blocks it from automatic installs (autofetch / autoinstall / nudge), so a refused update is never retried
+// in a reboot loop. Works from flash alone, so it still holds after later reboots. Other platforms: false.
+bool ota_failed_install(OtaContext& c, uint8_t mid_out[4]);
+
 } // namespace ota
 } // namespace mesh
