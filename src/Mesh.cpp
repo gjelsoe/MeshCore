@@ -46,7 +46,7 @@ uint16_t Mesh::otaBacklogAdapter(void* ctx) {
   Mesh* m = (Mesh*)ctx;
   ota::OtaAirtime& a = ota::ota_ctx().air;
   if (a.limited() && !ota::ota_ctx().fastlane.on_lane()
-      && !a.allow(m->_ms->getMillis(), m->_radio->getEstAirtimeFor(MAX_TRANS_UNIT)))
+      && !a.allow(m->_ms->getMillis(), m->otaPacketMs()))
     return OTA_SERVE_MAX_BACKLOG;
   return (uint16_t)m->_mgr->getOutboundTotal();
 }
@@ -70,10 +70,25 @@ bool Mesh::otaFlRadioAdapter(void* ctx, const ota::FastLanePreset* p) {
 bool Mesh::otaAirtimeTake(const Packet* pkt) {
   ota::OtaAirtime& a = ota::ota_ctx().air;
   if (ota::ota_ctx().fastlane.on_lane()) {   // own side channel: the OTA share is for the main channel
-    a.spend(_radio->getEstAirtimeFor(pkt->getRawLength()));
+    a.spend(otaAirtimeFor(pkt));
     return true;
   }
-  return a.take(_ms->getMillis(), _radio->getEstAirtimeFor(pkt->getRawLength()));
+  return a.take(_ms->getMillis(), otaAirtimeFor(pkt));
+}
+
+// Airtime for OTA pacing WITHOUT talking to the radio while it receives. RadioLib's getTimeOnAir() sends an
+// SPI command (SX126x: GetPacketType), and any SPI access wakes an SX126x out of its RX duty cycle (RXPS):
+// the chip drops to standby while the wrapper still believes it is receiving. OTA asked on every loop pass,
+// which broke RXPS completely. So the radio is only asked while it is NOT in receive mode (transmitting, or
+// idle between a send / a fastlane retune and the next startRecv), and the value is cached in between.
+uint32_t Mesh::otaPacketMs() {
+  if (!_radio->isInRecvMode()) _ota_pkt_ms = _radio->getEstAirtimeFor(MAX_TRANS_UNIT);
+  return _ota_pkt_ms;
+}
+
+uint32_t Mesh::otaAirtimeFor(const Packet* pkt) {
+  if (!_radio->isInRecvMode()) return _radio->getEstAirtimeFor(pkt->getRawLength());
+  return otaPacketMs();   // receiving: the cached full-packet airtime (an upper bound, fine for a budget)
 }
 
 static_assert(OTA_SEEN_TTL_MS < OTA_RETRY_MIN_MS, "OTA dedup TTL must be shorter than the minimum fetcher retry");
@@ -118,6 +133,11 @@ void Mesh::begin() {
 }
 
 void Mesh::loop() {
+#if defined(ENABLE_OTA)
+  // refresh the cached airtime before the Dispatcher re-arms reception (the radio is idle at boot and right
+  // after a fastlane retune; during a transmission otaPacketMs() refreshes it too)
+  if (!_radio->isInRecvMode()) otaPacketMs();
+#endif
   Dispatcher::loop();
 #if defined(ENABLE_OTA)
   // Deferred apply-reboot: a verified `ota applydelta` approves the update but does NOT reboot inline,
@@ -181,9 +201,9 @@ void Mesh::loop() {
     ota::ota_ctx().air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
     ota::ota_ctx().manager.set_tx_paused(ota::ota_ctx().fastlane.holding_fetch()
         || (ota::ota_ctx().air.limited() && !ota::ota_ctx().fastlane.on_lane()
-            && !ota::ota_ctx().air.allow(_ms->getMillis(), _radio->getEstAirtimeFor(MAX_TRANS_UNIT))));
+            && !ota::ota_ctx().air.allow(_ms->getMillis(), otaPacketMs())));
     ota::ota_ctx().manager.set_airtime_ms(
-        (uint32_t)(_radio->getEstAirtimeFor(MAX_TRANS_UNIT) * (1.0f + getAirtimeBudgetFactor())));
+        (uint32_t)(otaPacketMs() * (1.0f + getAirtimeBudgetFactor())));
     ota::ota_ctx().manager.set_clock(_ms->getMillis());   // for discovery jitter/ages + the pending-query timer
     ota::ota_ctx().manager.loop();         // re-request still-missing OTA blocks + fire scheduled queries
     // boot guard: confirm a trial image after enough uptime + proof the radio works, else roll back
@@ -203,7 +223,7 @@ void Mesh::loop() {
   if (ota::ota_ctx().fastlane.holding_fetch()) ota::ota_ctx().manager.set_tx_paused(true);   // (tick resets it)
   ota::ota_ctx().manager.set_retry_cap(ota::ota_ctx().fastlane.on_lane() ? FL_RETRY_CAP_MS : 0);
   ota::ota_ctx().manager.set_solo(ota::ota_ctx().fastlane.on_lane());
-  ota::ota_ctx().manager.set_packet_ms(_radio->getEstAirtimeFor(MAX_TRANS_UNIT));   // current preset (lane or main)
+  ota::ota_ctx().manager.set_packet_ms(otaPacketMs());   // current preset (lane or main), cached: no SPI while RX
   ota::ota_ctx().manager.poll(_ms->getMillis());   // a held REQ_PROOF goes out on time, not at the next tick
   if (millisHasNowPassed(_next_ota_announce)) {   // auto-advertise so peers discover us (tiny beacon)
     ota::OtaContext& oc = ota::ota_ctx();

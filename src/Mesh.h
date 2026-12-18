@@ -209,6 +209,10 @@ protected:
   bool          _ota_resumed = false;     // one-shot: resumed an interrupted fetch staged in flash on boot
   bool          _ota_autoinstall_tried = false;  // attempted auto-install for the current COMPLETE fetch
   bool          _ota_tail_tried = false;   // looked for the delta that produced this firmware (re-serve it)
+  // Airtime of a full packet on the current radio settings, cached for OTA pacing (see otaPacketMs()).
+  uint32_t      _ota_pkt_ms = 0;
+  uint32_t      otaPacketMs();
+  uint32_t      otaAirtimeFor(const Packet* pkt);
 #endif
 
   /**
