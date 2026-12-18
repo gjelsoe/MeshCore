@@ -65,6 +65,9 @@ td.mono { background: none; }
   font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #log .dev { color: var(--muted); } #log .err { color: var(--err); } #log .ok { color: var(--ok); }
 .cmd { display: flex; gap: 8px; margin-top: 8px; } .cmd input { flex: 1; }
+.logbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.logbar .check { margin-right: auto; }
+button.small { padding: 3px 10px; font-size: 13px; }
 details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-top: 8px; }
 </style>
 </head>
@@ -78,11 +81,11 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-
   <section>
     <h2><span class="n">1</span> Package</h2>
     <label for="fw">New firmware</label>
-    <input id="fw" type="file" accept=".bin,.hex,.mota">
-    <p class="hint">An OTA build (<code>ENABLE_OTA</code>, carries the EndF trailer): ESP32 <code>firmware.bin</code>, nRF52 <code>firmware.hex</code>, or a ready <code>.mota</code>.</p>
+    <input id="fw" type="file" accept=".bin,.hex,.uf2,.zip,.mota">
+    <p class="hint">An OTA build (<code>ENABLE_OTA</code>, carries the EndF trailer): ESP32 <code>firmware.bin</code>, nRF52 <code>firmware.hex</code> / <code>.uf2</code> / DFU <code>.zip</code>, or a ready <code>.mota</code>.</p>
     <label for="base">Firmware installed on the node <span class="hint">(optional, makes a small delta)</span></label>
-    <input id="base" type="file" accept=".bin,.hex">
-    <p class="hint">Must be the exact image running on the node. Leave empty to send the full image. Automatic delta type: <code>.hex</code> = nRF52 in-place, <code>.bin</code> = ESP32 sequential.</p>
+    <input id="base" type="file" accept=".bin,.hex,.uf2,.zip">
+    <p class="hint">Must be the exact image running on the node. Leave empty to send the full image. Automatic delta type: <code>.hex</code> / <code>.uf2</code> / <code>.zip</code> = nRF52 in-place, <code>.bin</code> = ESP32 sequential.</p>
     <div class="row">
       <div>
         <label for="ptype">Delta type</label>
@@ -142,6 +145,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-
     <p class="hint">The full key or at least its first 12 hex chars. Each node acts only if it has run, once:
       <code>ota key add <span id="signerhint">&lt;your signing public key&gt;</span></code> and <code>ota config push trusted</code>.</p>
     <label class="check"><input id="install" type="checkbox" checked> Install when downloaded and verified (otherwise download only)</label>
+    <p class="hint">The node installs by itself only with <code>ota config autoinstall trusted</code>; with <code>off</code> (the default) it keeps the download and waits for <code>ota install</code>.</p>
     <details>
       <summary>Retry settings</summary>
       <div class="row">
@@ -164,7 +168,11 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-
   <section>
     <h2><span class="n">4</span> Log</h2>
     <pre id="log"></pre>
-    <label class="check" style="margin-top:8px"><input id="verbose" type="checkbox"> Show every seeder request</label>
+    <div class="logbar">
+      <label class="check"><input id="verbose" type="checkbox"> Show every seeder request</label>
+      <button id="logcopy" class="secondary small" title="Copy the whole log to the clipboard">Copy</button>
+      <button id="logclear" class="secondary small" title="Empty the log">Clear</button>
+    </div>
     <div class="cmd"><input id="cmd" type="text" placeholder="Console command for the USB node, e.g. ota status" disabled><button id="send" class="secondary" disabled>Send</button></div>
   </section>
 </main>

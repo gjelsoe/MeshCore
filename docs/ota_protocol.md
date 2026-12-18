@@ -5,6 +5,12 @@ written for developers who want to implement an interoperable peer (server, fetc
 in another codebase or project. Everything below is implemented and hardware-verified in this repository;
 where a section names a source file, that file is the authoritative reference for byte-level details.
 
+> **Credit.** The OTA system described here is vk496's work (Valentin Kivachuk Burda): the `.mota` container,
+> the LoRa protocol, the firmware side and the original host tool `motatool` come from his MeshCore branch
+> [`feature/ota-lora`](https://github.com/vk496/MeshCore/tree/feature/ota-lora) and his pull request to
+> MeshCore; the nRF52 in-place apply comes from his `feature/ota-delta-apply` bootloader branch. Format 3, the
+> browser push page and the later fixes in this fork are built on that work.
+
 > **Just want to update your node?** See the plain-language [OTA user guide](ota_user_guide.md) — this
 > document is the technical/wire specification.
 
@@ -33,7 +39,7 @@ where a section names a source file, that file is the authoritative reference fo
 | Staging stores | `OtaStore.h`, `OtaStoreFlashNrf52.*`, `OtaStoreFlashEsp32.*` |
 | Apply | `OtaApply.*`, bootloader `Adafruit_nRF52_Bootloader_OTAFIX` |
 | Device glue (CLI/context) | `OtaCli.cpp`, `OtaContext.h` |
-| Host tooling | [`motatool`](https://github.com/vk496/motatool) (standalone Rust CLI: build/verify/inspect/serve); `tools/mota/` (Python reference lib `motalib.py` + build/test glue) |
+| Host tooling | `tools/mota/web/mota_push.html` (browser: build/sign format 3, serve over USB serial, nudge, hand over); `tools/mota/` (Python reference lib `motalib.py` + build/test glue). The standalone [`motatool`](https://github.com/vk496/motatool) is still format 2 and does not interoperate with this firmware. |
 
 ---
 
@@ -220,8 +226,8 @@ from 225 to 49 blocks (229,567 → 49,988 B). The payload is an *LZMA alone* str
 (uint64 LE; an end marker after the data is allowed), then LZMA1 data. Unwrapped, it is exactly the codec-1
 CRLE patch, so the apply path (detools, base check, `image_hash`) is unchanged; the node unwraps on the fly
 (`OtaLzma.h`, LzmaDec from the 7-Zip/LZMA SDK, ~9 KB heap) and refuses a dictionary above 64 KB. `merkle_root`
-and `payload_hash` cover the wrapped bytes (what travels). Packagers choose per package (`motatool build
---compress auto`, the browser page's "Compression: Automatic"): the smaller of codec 1 and codec 3 — CRLE wins
+and `payload_hash` cover the wrapped bytes (what travels). Packagers choose per package (the browser
+page's "Compression: Automatic"): the smaller of codec 1 and codec 3 — CRLE wins
 when almost nothing changed (a version-string-only delta: 132 B CRLE vs 151 B LZMA). nRF52 keeps codec 2 (its
 bootloader decodes CRLE only); a node that doesn't accept codec 3 never fetches it.
 
@@ -342,7 +348,7 @@ so the periodic beacon stays tiny regardless of catalog size:
 
 **Tier 1 — `OTA_ADV` beacon** (11 bytes, constant). Flooded as a short burst at boot, then every
 `advert_mins` minutes (default 24h; runtime-tunable via `ota config advert`, `0` disables the periodic
-re-advertise). It is also emitted immediately whenever the served set changes (e.g. a `motatool` folder is
+re-advertise). It is also emitted immediately whenever the served set changes (e.g. a host folder is
 attached/detached), so peers learn about newly-available firmware without waiting for the next interval:
 
 ```
@@ -418,10 +424,10 @@ OTA_GET_LEAVES:    manifest_id[4]  want_mask(uint16)   # bit k = send leaves fra
 OTA_LEAVES:        manifest_id[4]  frag_idx(1)  frag_total(1)  bytes[]      # up to OTA_LEAVES_FRAG=176 leaf bytes
 ```
 
-- **Warm-start / leaf-diff (`OTA_GET_LEAVES`/`OTA_LEAVES`) — motatool folder-capture only.** Capturing a
-  device's firmware into a `motatool serve` folder is slow (a full image is hundreds of blocks). Because
+- **Warm-start / leaf-diff (`OTA_GET_LEAVES`/`OTA_LEAVES`) — host folder-capture only.** Capturing a
+  device's firmware into a host folder is slow (a full image is hundreds of blocks). Because
   builds here are non-deterministic, you cannot reproduce the exact target on the host — but a *similar*
-  build (e.g. a fresh recompile) is ~99% identical. So `motatool serve --seed <similar.mota>` stages that
+  build (e.g. a fresh recompile) is ~99% identical. So the host, given a seed `<similar.mota>`, stages that
   build's payload into the destination `.part`, and `ota pull <#> folder validate` makes the fetcher (1) bulk-
   fetch the target's `leaves[]` via `OTA_GET_LEAVES`/`OTA_LEAVES` (bitmap-fragmented with a `want_mask`, same
   anti-burst rule as `OTA_MANIFEST`), (2) recompute the merkle root from them and check it equals the
@@ -507,7 +513,7 @@ All serving stays reactive and lowest-priority, so seeding never competes with r
 ### 8.7 Targeted update (`OTA_NUDGE`, "method A")
 
 Updating *one* chosen node (or a short list) without an admin login: the operator's node — typically a
-repeater on USB running `motatool serve --dir … --nudge <pubkey>` — seeds the `.mota` and floods an
+repeater on USB driven by the browser push page (`tools/mota/web/mota_push.html`) — seeds the `.mota` and floods an
 `OTA_NUDGE`. The packet carries no credential; it is only a hint. Authorisation is the `.mota`'s signature:
 
 1. A node ignores every nudge unless it opted in with **`ota config push trusted`** (persisted; default
@@ -519,12 +525,13 @@ repeater on USB running `motatool serve --dir … --nudge <pubkey>` — seeds th
    (`ota_manifest_gate`). Any failure ends the one-shot (state FAILED): an untrusted or forged nudge costs
    the target one manifest fetch, never a firmware download.
 4. The transfer is then an ordinary swarm fetch (resumable, root + `payload_hash` verified). With `INSTALL`
-   set, the node installs once COMPLETE, subject to the normal gates (boot guard not pending, codec/base
+   set, the node installs once COMPLETE only if `autoinstall` is `trusted` (with `off` it holds the
+   download for `ota install`), subject to the normal gates (boot guard not pending, codec/base
    checks, not previously rejected).
 
 A node busy with a *different* transfer refuses a nudge (an admin `ota update` instead resets the session).
 A nudge for the `manifest_id` already in progress just refreshes it. The nudge is not acknowledged, so the
-sender re-sends it until it sees the target fetching (motatool does this). Spoofing a nudge gains nothing:
+sender re-sends it until it sees the target fetching (the push page does this). Spoofing a nudge gains nothing:
 it can only make a node fetch an update its own allowlist already trusts.
 
 ### 8.8 Hosting (`ota host`): the USB node takes over
@@ -775,9 +782,11 @@ blocks) and streams payload blocks from the source on demand; proofs are generat
 ### 10.2 The `mota-seeder` transport (`MotaSeederProto.h`)
 
 A `MotaSource` is fed by a host that serves a folder over the device's **USB serial** (the same console the
-CLI uses — no extra hardware) or, on an ESP32 WiFi companion, over **WiFi (TCP)**. The host is the
-standalone Rust tool [`motatool`](https://github.com/vk496/motatool) (`motatool serve --serial <port>` /
-`--tcp <host[:port]>`, which also builds + verifies + inspects `.mota`). The device only emits request frames *while
+CLI uses — no extra hardware) or, on an ESP32 WiFi companion, over **WiFi (TCP)**. The host in this
+repository is the browser push page `tools/mota/web/mota_push.html` (Web Serial; it answers `COUNT` /
+`DESCRIBE` / `READ` but not the capture ops, and has no TCP transport). The standalone
+[`motatool`](https://github.com/vk496/motatool) (`serve --serial` / `--tcp`, incl. capture) implements this
+transport but still speaks format 2, so it does not work with this firmware. The device only emits request frames *while
 actively serving a fetch*, and reads the reply synchronously, so over the shared USB console binary frames
 coexist with the text CLI/logs (resync on magic + checksum). Little-endian, XOR-checksummed:
 
@@ -797,7 +806,7 @@ Device CLI: `ota folder on` (attach + announce), `ota folder` (list), `ota folde
 `OTA_FOLDER_SERIAL` (default stream = console `Serial`; override `OTA_FOLDER_SERIAL_STREAM` + define
 `OTA_FOLDER_SERIAL_BEGIN` for a dedicated UART). On an ESP32 WiFi companion the node also runs a second
 `WiFiServer` on a **dedicated seeder port** (`OTA_SEEDER_TCP_PORT`, default `5001`), separate from the
-companion app port (`TCP_PORT`, default `5000`) — so `motatool serve --tcp` can feed updates while a phone
+companion app port (`TCP_PORT`, default `5000`) — so a TCP seeder host can feed updates while a phone
 app stays connected. The node auto-attaches the source when a seeder client connects and detaches when it
 closes (no `ota folder on` needed over TCP). Verified on hardware: a RAK4631 relays a host folder to a
 Heltec V3 over one USB cable, and a host feeds a Heltec V3 over WiFi (`:5001`) while the companion serves a
@@ -808,10 +817,10 @@ phone on `:5000` — every block merkle-checked.
 resync framing above exists for the shared USB-UART (an unframed byte stream); it is harmless over a
 reliable stream and the **WiFi (TCP)** transport reuses it as-is — both ends just treat the socket as a
 byte stream (on-device, `SerialMotaSource` runs verbatim over an Arduino `Stream`-compatible `WiFiClient`;
-`motatool`'s `TcpTransport` mirrors its `SerialTransport`). A future framed link such as **BLE GATT** (an
+in `motatool`, `TcpTransport` mirrors `SerialTransport`). A future framed link such as **BLE GATT** (an
 Android phone relaying a folder) could carry the same ops with no magic/checksum at all — a request
 characteristic write delivers `op + args`, the reply notifies `status + payload`. `motatool` reflects this
-split: a transport-free `SeederCore` (the catalog logic) under a swappable framing/transport layer.
+split (format 2 only, see above): a transport-free `SeederCore` (the catalog logic) under a swappable framing/transport layer.
 
 ---
 

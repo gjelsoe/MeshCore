@@ -4,9 +4,13 @@ The Python side of MeshCore's `.mota` OTA system. It is the **reference implemen
 spec ([`docs/ota_protocol.md`](../../docs/ota_protocol.md)) and the **build + test infrastructure** — it is
 no longer a user-facing CLI.
 
-> **Want to build / verify / inspect / serve `.mota` from the command line?** Use the standalone
-> [`motatool`](https://github.com/vk496/motatool) Rust CLI (its own repository). It supersedes the old
-> `mota.py` / `mota_seeder.py` (now removed) and produces byte-identical containers. The files here are
+> **Credit.** The OTA system is vk496's work (Valentin Kivachuk Burda), from his MeshCore branch
+> [`feature/ota-lora`](https://github.com/vk496/MeshCore/tree/feature/ota-lora) and his pull request to
+> MeshCore. This fork's format 3 and tooling are built on it.
+
+> **Want to build / sign / serve `.mota`?** Use the browser push page [`web/mota_push.html`](web/README.md).
+> The standalone [`motatool`](https://github.com/vk496/motatool) Rust CLI (vk496) is still **format 2**
+> (197 B manifest, 4 B digests); this firmware uses format 3 and refuses its containers. The files here are
 > the spec oracle and the firmware build/test glue.
 
 ## Setup
@@ -49,5 +53,5 @@ firmware and matches a delta's `base_hash` against its own `EndF`. Wiring (handl
   end. The byte logic is `motalib.ensure_endf`, used everywhere.
 
 `target_id` = `sha2-256:4(pio_env_name)`, `hw_id` = `-D MOTA_HW_ID`, `fw_version` = parsed from
-`FIRMWARE_VERSION` — so a node (and `motatool`, reading the firmware's `EndF`) auto-discovers identity
+`FIRMWARE_VERSION` — so a node (and the push page, reading the firmware's `EndF`) auto-discovers identity
 without relying on filenames.

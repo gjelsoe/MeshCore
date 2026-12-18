@@ -3,20 +3,22 @@
 `mota_push.html` is a single, self-contained page: open it from disk in desktop **Chrome or Edge** (Web
 Serial). No server, no network, no account — the firmware files and your signing key never leave the computer.
 
-It does what `motatool build` + `motatool serve --nudge` do ("method A", docs/ota_protocol.md §8.7):
+It does what vk496's `motatool build` + `motatool serve --nudge` do for format 2, but for this firmware's format 3 ("method A", docs/ota_protocol.md §8.7):
 
 1. **Package** — pick the new firmware (ESP32 `firmware.bin`, nRF52 `firmware.hex`, the build's `.uf2` or DFU
    `.zip` — same image, EndF included — or a ready `.mota`) and,
    optionally, the firmware currently installed on the node to get a small delta (`.hex`/`.uf2`/`.zip` → nRF52 in-place,
    `.bin` → ESP32 sequential). The page builds a format-v3 `.mota` and signs it with your Ed25519 key
-   (`motatool keygen` format: 64 hex chars; the page can also create one). Output is byte-identical to motatool.
+   (`motatool keygen` format: 64 hex chars; the page can also create one). The standalone motatool still builds
+   format 2, which this firmware refuses, so use the page.
 2. **Repeater on USB** — connect any node running OTA firmware; *Start serving* sends `ota folder on` and the
    page answers its `mota-seeder` requests, so the node relays the package to the mesh.
 3. **Nodes to update** — paste public keys (full or ≥ 12 hex chars). The page sends `ota nudge <key> <mid>` on the
    node's console, re-sends until the node confirms (`OK nudged`) and until the mesh starts fetching blocks.
 
 Each target acts only if it was set up once with `ota key add <your signer public key>` and
-`ota config push trusted` — it checks the signature before it downloads anything, so no password is involved.
+`ota config push trusted` (and installs by itself only with `ota config autoinstall trusted`; with `off` it
+downloads and waits for `ota install`) — it checks the signature before it downloads anything, so no password is involved.
 Keep the page open until the nodes have the update; *Disconnect* sends `ota folder off`.
 
 Or click **Hand over to the USB node**: the page sends `ota host <mid>`, the node copies the package into its

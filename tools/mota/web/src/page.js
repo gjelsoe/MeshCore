@@ -28,6 +28,24 @@
     while (logEl.childNodes.length > 800) logEl.removeChild(logEl.firstChild);
     if (stick) logEl.scrollTop = logEl.scrollHeight;
   }
+  function flash(btn, text) {                 // short feedback on a button, then its own label again
+    const orig = btn.dataset.label || (btn.dataset.label = btn.textContent);
+    btn.textContent = text; clearTimeout(btn._t); btn._t = setTimeout(() => { btn.textContent = orig; }, 1500);
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (_) { /* no clipboard API here */ }
+    const ta = document.createElement('textarea');   // fallback: select + execCommand (older / restricted contexts)
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    ta.remove(); return ok;
+  }
+  $('logcopy').addEventListener('click', async () => {
+    const text = Array.from(logEl.children, (l) => l.textContent).join('\n');
+    if (!text) { flash($('logcopy'), 'Empty'); return; }
+    flash($('logcopy'), (await copyText(text + '\n')) ? 'Copied' : 'Copy failed');
+  });
+  $('logclear').addEventListener('click', () => { logEl.replaceChildren(); });
   function msg(el, text, kind) { el.textContent = text; el.className = 'msg ' + (kind || ''); el.hidden = !text; }
 
   // ---- delta worker (Blob URL so it also works from file://) ----

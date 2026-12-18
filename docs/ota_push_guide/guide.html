@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MeshCore OTA Push – User Guide</title>
+<!--
+  Source of docs/MeshCore_OTA_Push_Guide.pdf. Edit this file, then rebuild the PDF:
+    python3 docs/ota_push_guide/build_pdf.py
+  Screenshots are in img/ (taken from tools/mota/web/mota_push.html at 2x).
+-->
+<style>
+  @page { size: A4; margin: 18mm 20mm 20mm; }
+  :root { --ink: #1f2328; --muted: #59636e; --line: #d1d9e0; --blue: #1a73e8;
+          --code-bg: #eff1f5; --note-bg: #eef2fb; --warn-bg: #fff8e6; --warn: #9a6700; }
+  html { font-family: Inter, "Helvetica Neue", Arial, sans-serif; color: var(--ink); font-size: 10.5pt; line-height: 1.55; }
+  body { margin: 0; }
+  h1 { font-size: 26pt; margin: 0 0 4pt; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 12.5pt; margin: 0 0 12pt; padding-bottom: 10pt; border-bottom: 1px solid var(--line); }
+  h2 { font-size: 15pt; margin: 18pt 0 8pt; padding-top: 10pt; border-top: 2px solid var(--blue); break-after: avoid; }
+  h3 { font-size: 11pt; margin: 12pt 0 4pt; break-after: avoid; }
+  p { margin: 0 0 7pt; }
+  .keep { break-inside: avoid; }
+  ul, ol { margin: 0 0 8pt; padding-left: 16pt; }
+  li { margin: 0 0 4pt; }
+  code { font-family: "DejaVu Sans Mono", ui-monospace, monospace; font-size: 8.6pt; background: var(--code-bg);
+         padding: 0.5pt 3pt; border-radius: 3px; }
+  pre { font-family: "DejaVu Sans Mono", ui-monospace, monospace; font-size: 8.6pt; background: var(--note-bg);
+        border-left: 3px solid var(--blue); border-radius: 4px; padding: 8pt 12pt; margin: 0 0 9pt; white-space: pre-wrap; }
+  pre code { background: none; padding: 0; }
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6pt; margin: 6pt 0 8pt; }
+  .steps div { border: 1px solid var(--line); border-radius: 6px; padding: 5pt 7pt; font-size: 9pt; line-height: 1.4; }
+  .steps b { display: block; color: var(--blue); font-size: 9pt; }
+  figure { margin: 4pt auto 10pt; text-align: center; break-inside: avoid; }
+  figure img { width: 88%; border: 1px solid var(--line); border-radius: 6px; }
+  figcaption { color: var(--muted); font-size: 8.8pt; margin-top: 3pt; }
+  table { width: 100%; border-collapse: collapse; margin: 0 0 9pt; font-size: 9.6pt; }
+  th { text-align: left; color: var(--muted); font-weight: 600; font-size: 8.8pt; padding: 4pt 6pt; border-bottom: 1px solid var(--line); }
+  td { padding: 5pt 6pt; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr { break-inside: avoid; }
+  td:first-child { font-weight: 600; }
+  .trouble td:first-child { width: 48%; }
+  .box { border-left: 3px solid var(--blue); background: var(--note-bg); border-radius: 4px; padding: 7pt 12pt;
+         margin: 0 0 10pt; break-inside: avoid; }
+  .box.warn { border-color: var(--warn); background: var(--warn-bg); }
+  .box > b:first-child { display: block; margin-bottom: 2pt; }
+  .box ul { margin-bottom: 0; }
+  .check li { list-style: none; margin-left: -14pt; }
+  .check li::before { content: "☐  "; }
+  .new { }
+</style>
+</head>
+<body>
+
+<h1>MeshCore OTA Push</h1>
+<p class="sub">How to update your nodes over LoRa from a web page</p>
+
+<p>The OTA Push page lets you send a firmware update to one or more of your MeshCore nodes <b>over the air</b>,
+without climbing the mast. You open the page in your browser, plug any of your OTA-enabled nodes into the computer
+with a USB cable, and the page does the rest: it prepares the update, hands it to the USB node, and asks the nodes
+you choose to fetch and install it through the mesh.</p>
+<p>Nothing is uploaded to the internet. The firmware and your signing key stay on your own computer.</p>
+
+<div class="steps">
+  <div><b>1 · Package</b>Choose the new firmware and build the update.</div>
+  <div><b>2 · Repeater on USB</b>Connect a node by USB and start serving.</div>
+  <div><b>3 · Nodes to update</b>Enter which nodes should take the update.</div>
+  <div><b>4 · Log</b>Follow progress and talk to the USB node.</div>
+</div>
+<p>You can either keep the page open while the nodes download, or hand the update over to the USB node so the
+computer can be disconnected.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li><b>A desktop browser: Google Chrome or Microsoft Edge.</b> The page talks to the USB node through Web Serial,
+    which these browsers support. (Firefox and Safari can build a package, but cannot connect to a node.)</li>
+  <li><b>The page itself</b>, the file <code>mota_push.html</code>. Just double-click it; no internet connection or
+    installation is needed.</li>
+  <li><b>A node on USB.</b> Any of your nodes running OTA-enabled firmware. It acts as the "source" that the other
+    nodes download the update from.</li>
+  <li><b>The new firmware file</b>, built with OTA support: <code>firmware.bin</code> for ESP32 boards (such as Heltec
+    V4); for nRF52 boards (such as RAK4631 or Heltec T096) <code>firmware.hex</code>, or the <code>.uf2</code> or DFU
+    <code>.zip</code> file the build makes (they all hold the same firmware). The standard release files from the
+    MeshCore website are not OTA builds and cannot be used.</li>
+  <li><b>Recommended: the firmware that is on the node today</b> (the file you flashed it with last time). With it,
+    the page sends only the difference, which is many times smaller and much faster over LoRa.</li>
+  <li><b>A signing key</b>: your personal "signature" that the nodes trust. The page can create one for you.</li>
+  <li><b>nRF52 nodes only: the MeshCore OTA bootloader.</b> An nRF52 node (RAK4631, Heltec T096, …) installs the
+    update through its bootloader, so it needs the OTAFIX bootloader with MeshCore OTA support. On the node,
+    <code>ota</code> shows <code>bl:apply+resume</code> when it is there; <code>bl:NONE</code> means it can pass
+    updates on to others but cannot install one itself. ESP32 nodes need nothing extra.</li>
+</ul>
+
+<h2>One-time setup on each node</h2>
+<p>A node will only accept an update request if it comes with a signature it trusts. You set this up <b>once per
+node</b>, through its command line (for example via remote admin in the MeshCore app, or on USB):</p>
+<pre><code>ota key add &lt;your signing public key&gt;
+ota config push trusted
+ota config autoinstall trusted</code></pre>
+<p>The first two lines let the node take an update request from you. The third lets it also <b>install</b> the
+update by itself once it is downloaded and verified. Without it (<code>autoinstall off</code> is the default) the
+node only downloads the update and waits until you run <code>ota install</code> on it, see step 3.</p>
+<p>Your signing public key is shown on the page as soon as you have entered or created a key (step 1). It is safe
+to share; only the private key must be kept secret.</p>
+<p><b>Only if your area uses regions</b> (repeaters set to pass only traffic for a region, e.g. with
+<code>region deny *</code>): give every node that takes part, the USB node and the nodes to update, the same
+region:</p>
+<pre><code>ota config region &lt;region name&gt;</code></pre>
+<p>Without it, those repeaters do not pass the update on. <code>ota config region *</code> turns it off again.</p>
+<p>You will also need each node's <b>public key</b> for step 3. You can read it in the MeshCore app's contact
+details, or with the command <code>get public.key</code> on the node.</p>
+
+<h2>Step 1 · Package</h2>
+<figure><img src="img/step1_package.png" alt=""><figcaption>The Package section after an update has been built.</figcaption></figure>
+<ol>
+  <li><b>New firmware</b>: choose the new OTA firmware file (for nRF52, the <code>.hex</code>, <code>.uf2</code> or
+    <code>.zip</code> from the build).</li>
+  <li><b>Firmware installed on the node</b>: choose the firmware file the node runs today. Leave it empty only if
+    you don't have it; the page then sends the complete firmware, which takes much longer.</li>
+  <li><b>Delta type</b> and <b>Compression</b>: leave both on <i>Automatic</i>. Set Compression to <i>Off</i> only
+    for ESP32 nodes that still run an older OTA firmware without LZMA support.</li>
+  <li><b>Signing key</b>: the first time, click <i>Create a new key</i>. Two files are downloaded:
+    <code>mota_signing.key</code> (private, keep it safe) and <code>mota_signing.key.pub</code> (public). Next time,
+    click <i>Load key file</i> and choose your <code>.key</code> file. Always use the same key, since the nodes
+    trust that one.</li>
+  <li>Click <b>Build package</b>. After a few seconds a summary appears.</li>
+</ol>
+<div class="keep"><h3>Reading the summary</h3>
+<table>
+  <thead><tr><th style="width:28%">Line</th><th>What it tells you</th></tr></thead>
+  <tr><td>Update</td><td>The kind of update, the new version and the board it is for.</td></tr>
+  <tr><td>Size</td><td>How big the update is. Fewer blocks means a faster update.</td></tr>
+  <tr><td>Only for node running</td><td>A small update only fits the exact firmware it was made from. On the node,
+    the command <code>ota</code> shows <code>this fw …</code>; that code must match the one shown here.</td></tr>
+  <tr><td>Signed by</td><td>Your signing public key. This is the key the nodes must trust.</td></tr>
+</table></div>
+<p>The yellow note under the buttons repeats the important conditions. You can also click <i>Download .mota</i>
+to keep a copy of the package, but it is not needed for the push.</p>
+
+<h2>Step 2 · Repeater on USB</h2>
+<figure><img src="img/step2_serving.png" alt=""><figcaption>Connected and serving: the mesh can now fetch the update from this node.</figcaption></figure>
+<ol>
+  <li>Plug your node into the computer with a USB cable.</li>
+  <li>Click <b>Connect</b> and pick the node's port in the browser's list. Leave <i>Speed</i> at 115200 unless you
+    changed it on the node.</li>
+  <li>Click <b>Start serving</b>. The node now offers the update to the mesh.</li>
+</ol>
+<p>The progress bar shows how much of the update the mesh has read from this page so far.</p>
+<p>The page checks that the node understood the commands that start serving and hand over the update. If the
+node missed one (for example because of stray characters on the USB line), the page sends it again by itself,
+and it re-attaches if the node reports that it stopped serving. The log tells you when this happens.</p>
+<div class="box"><b>Keep the page open, or hand the update over</b>
+With <i>Send update request</i>, the update is read from your computer while it travels through the mesh, so keep
+the page open and the computer awake until the nodes have the whole update. If the page is closed by accident,
+open it again, build the same package and start serving again; the nodes continue where they left off. Don't want
+to wait? Use <i>Hand over to the USB node</i> instead (see below).</div>
+
+<h2>Step 3 · Nodes to update</h2>
+<figure><img src="img/step3_fetching.png" alt=""><figcaption>One node has received the request and the mesh is fetching the update.</figcaption></figure>
+<ol>
+  <li>Paste the public key of each node you want to update, one per line. The first 12 characters are enough.</li>
+  <li>Leave <b>Install when downloaded and verified</b> ticked to install straight away. Untick it if you only
+    want the node to download the update now and install it later yourself.</li>
+  <li>Click <b>Send update request</b>.</li>
+</ol>
+<div class="box warn"><b>Install needs <code>autoinstall trusted</code> on the node</b>
+A node installs by itself only if it has <code>ota config autoinstall trusted</code> (see the one-time setup).
+With <code>autoinstall off</code> it downloads and verifies the update, then keeps it: <code>ota status</code> on
+that node shows <code>install held (autoinstall off)</code>. Run <code>ota install</code> on the node (for example
+via remote admin) when you want it installed.</div>
+<p>The request is a small message sent through the mesh. Because a message can be lost, the page repeats it (by
+default every 2 minutes, up to 5 times) until it sees the update being fetched. You can change this under
+<i>Retry settings</i>.</p>
+<table>
+  <thead><tr><th style="width:28%">State</th><th>Meaning</th></tr></thead>
+  <tr><td>Queued</td><td>Waiting for its turn to be sent.</td></tr>
+  <tr><td>Waiting for repeater</td><td>Sent to the USB node; waiting for it to confirm.</td></tr>
+  <tr><td>Waiting to re-send</td><td>Sent; the page will repeat it if nothing happens.</td></tr>
+  <tr><td>Fetching</td><td>The mesh is downloading the update. The page stops repeating the request.</td></tr>
+  <tr><td>No response</td><td>All attempts were used and nothing started. See <i>If something does not work</i>.</td></tr>
+</table>
+<p>Before a node downloads anything, it checks that the update is signed by a key it trusts and that it fits its
+hardware and current firmware. If not, it simply ignores the request. A wrong update is never installed.</p>
+
+<h2>Option · Hand over to the USB node</h2>
+<p>Instead of keeping the computer connected, you can let the USB node take over. It copies the update into its
+own memory, checks it, serves it to the mesh and sends the update requests itself. After that you can unplug the
+computer.</p>
+<figure><img src="img/handover_done.png" alt=""><figcaption>After a hand-over: the USB node keeps the update and sends the requests itself.</figcaption></figure>
+<ol>
+  <li>Do steps 1 and 2 as usual (build the package, connect and start serving).</li>
+  <li>Enter the public keys of the nodes to update, as in step 3.</li>
+  <li>Click <b>Hand over to the USB node</b> (instead of <i>Send update request</i>). The progress bar shows the
+    copy.</li>
+  <li>Wait for the green message <i>"You can disconnect this computer now"</i>, then click <b>Disconnect</b> and
+    unplug.</li>
+</ol>
+<div class="box"><b>What the USB node needs</b>
+<ul>
+  <li>Firmware with this feature (the <code>ota host</code> command).</li>
+  <li>It must trust your signing key too: run <code>ota key add &lt;your signing public key&gt;</code> on the USB
+    node once. (<code>ota config push trusted</code> and <code>ota config autoinstall trusted</code> are only needed
+    on the nodes being updated.)</li>
+  <li>Room for one update at a time. Small updates fit; a complete ESP32 firmware is too large to hand over, so
+    send that with <i>Send update request</i>.</li>
+</ul></div>
+<p>Good to know: the USB node keeps the update after a restart and goes on serving it. It repeats the update
+requests up to 5 times, 2 minutes apart, and waits while a node is downloading. If the USB node itself receives an
+update for its own firmware, that one wins and the handed-over update is dropped. On the USB node,
+<code>ota host</code> shows what it is doing, and <code>ota host drop</code> stops it.</p>
+
+<h2>Option · Fastlane (faster transfer)</h2>
+<p>When the node you update can hear the USB node <b>directly</b>, the two can move the transfer to a separate,
+faster radio channel and come back by themselves when it is done. This makes a typical update about three to four
+times faster, and keeps the long transfer off the normal mesh channel.</p>
+<p>Set the <b>same</b> fastlane once on both nodes, the USB node and the node to update (repeaters and room
+servers):</p>
+<pre><code>ota config fastlane 869.475 125 7 5</code></pre>
+<p>This is a suggestion for Europe: it sits right next to the normal MeshCore channel (869.618 MHz) without
+overlapping it. <code>ota config fastlane</code> on its own shows the setting with a short code in brackets, for
+example <code>[a3f1]</code>; it must be the same on both nodes. <code>ota config fastlane off</code> turns it
+off.</p>
+<p>Then send the update request as usual. The nodes agree before they move, and check that they can hear each
+other on the new channel before the transfer continues there. If anything does not fit, the update simply goes on
+on the normal channel. They return when the download is finished, when it stops making progress, and after 10
+minutes at the latest.</p>
+<div class="box warn"><b>Good to know</b>
+While two nodes are on the fastlane, they do not pass on normal mesh traffic. Update one node at a time, ideally
+when the mesh is quiet. Updates that a node starts by itself (automatic download) never use the fastlane.</div>
+
+<h2>Step 4 · Log</h2>
+<figure><img src="img/step4_log.png" alt=""><figcaption>The log shows what the page and the USB node are doing.</figcaption></figure>
+<p>The log shows what is happening in plain words: connecting, serving, each request sent and when the mesh
+starts fetching. Green lines are good news, red lines need your attention. <b>Copy</b> puts the whole log on
+the clipboard (handy for a bug report), <b>Clear</b> empties it.</p>
+<p>The field at the bottom sends a command to the USB node, for example <code>ota status</code>. To follow
+progress on the node being updated, ask that node (for example via remote admin in the app): <code>ota
+status</code> shows how far the download has come, such as <code>downloading 20/62</code>, and when it is ready or
+installing. If it shows <code>install held (autoinstall off)</code>, run <code>ota install</code> on it.</p>
+<p>When the update is installed, the node restarts on the new firmware. Check the version afterwards with
+<code>ver</code> or <code>ota</code>.</p>
+
+<h2>Good to know</h2>
+<ul>
+  <li><b>Small updates are fast, full ones are slow.</b> A typical release-to-release update for a Heltec V4 is
+    around 60 blocks with a small update, against more than 1,100 blocks for the full firmware.</li>
+  <li><b>Interruptions are fine.</b> If the page stops serving, or the node being updated is switched off, the
+    download continues from where it stopped when both are back. If it does not restart by itself, send the
+    update request again.</li>
+  <li><b>One package per starting firmware.</b> Nodes running different firmware versions each need their own
+    small update, built from the firmware they run.</li>
+  <li><b>Updating many nodes at once works</b>: list them all in step 3. Nodes that already downloaded the update
+    can pass it on to their neighbours. An updated node keeps offering the small update it installed
+    (<code>ota</code> shows <code>prev-delta:</code>), so neighbours still on the old firmware can fetch it from
+    there. On nRF52 this lasts until the node downloads something new.</li>
+  <li><b>A refused update is not retried by itself.</b> If an nRF52 node's bootloader refuses an update, the node
+    keeps running its old firmware and will not install that update again on its own (not from an update request,
+    not with <code>autoinstall</code>), so it cannot end up in a loop. Build a new package, or run
+    <code>ota install</code> by hand once the cause is fixed.</li>
+  <li><b>Updates leave room for normal traffic.</b> Each node uses at most a share of its airtime for updates (by
+    default 10 % of what the node may transmit). Small updates are hardly affected, but a large one is spread out
+    and can take a few hours. For a planned update you can lift the limit on the nodes involved with
+    <code>ota config airtime off</code>, and set it back with <code>ota config airtime 10</code>.
+    <code>ota config airtime</code> shows the current share and how much is left.</li>
+  <li><b>Keep your private key safe.</b> Anyone with your <code>.key</code> file can sign updates your nodes will
+    accept. Never share it, and keep a backup.</li>
+</ul>
+
+<h2>If something does not work</h2>
+<table class="trouble">
+  <thead><tr><th>Problem</th><th>What to check</th></tr></thead>
+  <tr><td>Connect is greyed out</td><td>Use desktop Chrome or Edge. A yellow note at the top of the page tells you
+    when the browser cannot connect.</td></tr>
+  <tr><td>Node not in the port list</td><td>Check the USB cable (some are charge-only) and close other programs
+    that use the port, such as a serial monitor or the flasher.</td></tr>
+  <tr><td>Send update request is greyed out</td><td>You need a signed package (a signing key in step 1), a
+    connected node, and <i>Start serving</i> clicked.</td></tr>
+  <tr><td>State: No response</td><td>On the target node, check that <code>ota key add</code> uses your current
+    public key and that <code>ota config push trusted</code> is set. Check that the public key in step 3 is right
+    and that the node can be reached through the mesh.</td></tr>
+  <tr><td>The node downloaded the update but did not install it</td><td><code>ota status</code> on the node shows
+    <code>install held (autoinstall off)</code>: run <code>ota install</code> on it, or set
+    <code>ota config autoinstall trusted</code> for next time. Also check that <i>Install when downloaded and
+    verified</i> was ticked.</td></tr>
+  <tr><td>"Base mismatch" or the node refuses the update</td><td>The update was built from a different firmware
+    than the node runs. Compare <code>this fw …</code> from <code>ota</code> on the node with the summary, and
+    build again from the right file. <code>ota status</code> shows <code>refused:</code> and the reason.</td></tr>
+  <tr><td>Hand-over: "not signed by a trusted key"</td><td>Run <code>ota key add &lt;your signing public
+    key&gt;</code> on the <b>USB node</b>, then click <i>Hand over to the USB node</i> again.</td></tr>
+  <tr><td>Hand-over: "cannot host updates"</td><td>The USB node's firmware is too old for hand-over. Update it, or
+    use <i>Send update request</i> and keep the page open.</td></tr>
+  <tr><td>Hand-over: "too large to serve"</td><td>The update is too big to hand over (e.g. a complete ESP32
+    firmware). Build a small update from the installed firmware, or use <i>Send update request</i>.</td></tr>
+  <tr><td>Download is very slow, or <code>ota</code> shows <code>air:used up</code></td><td>The node has used its
+    airtime share for updates and waits for it to refill; the download continues by itself. To speed up a planned
+    update, run <code>ota config airtime off</code> on the USB node and the nodes being updated (and turn it back
+    on afterwards).</td></tr>
+  <tr><td>Fastlane is not used</td><td>Run <code>ota config fastlane</code> on the node being updated:
+    <code>last:</code> tells why (for example "settings differ" or "neighbour has no fastlane"). The code in
+    brackets must be the same on both nodes, and the two must hear each other directly. The update still goes
+    through on the normal channel.</td></tr>
+  <tr><td>Requests never arrive where repeaters use regions</td><td>Set the same <code>ota config region
+    &lt;name&gt;</code> on the USB node and on the nodes to update, and check that the repeaters in between allow
+    that region.</td></tr>
+  <tr><td>nRF52 node downloads but does not install</td><td>First check <code>ota status</code> for
+    <code>install held (autoinstall off)</code> (see above). Then check <code>ota</code> on the node:
+    <code>bl:NONE</code> means the MeshCore OTA bootloader is missing. Install it once (for example with the nRF
+    DFU app), then send the update request again.</td></tr>
+  <tr><td>Log: "did not take the command" / "stopped serving"</td><td>The page repeats the command by itself (up
+    to 3 times). If it keeps happening, check the USB cable and connection, then click <i>Start serving</i>
+    again.</td></tr>
+  <tr><td>An ESP32 node never starts fetching</td><td>It may run an older OTA firmware without LZMA support. Set
+    Compression to <i>Off</i>, build again and send the request again.</td></tr>
+</table>
+
+<div class="keep"><h2>Checklist</h2>
+<ul class="check">
+  <li>Each node to update has run <code>ota key add …</code>, <code>ota config push trusted</code> and, to install
+    by itself, <code>ota config autoinstall trusted</code> once.</li>
+  <li>nRF52 nodes: <code>ota</code> shows <code>bl:apply+resume</code>. Areas with regions: same
+    <code>ota config region</code> on every node involved.</li>
+  <li>New OTA firmware file and the firmware the node runs today are at hand.</li>
+  <li>Signing key loaded; the package is built and the summary looks right.</li>
+  <li>USB node connected and serving.</li>
+  <li>Node public keys entered, request sent, state shows <i>Fetching</i>.</li>
+  <li>Page kept open until <code>ota status</code> on the node shows the update is installed (or run
+    <code>ota install</code> if it says <i>install held</i>), or the update was handed over to the USB node and the
+    page said you can disconnect.</li>
+</ul></div>
+
+</body>
+</html>

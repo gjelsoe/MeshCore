@@ -4,6 +4,12 @@ This guide is for **node operators**: how to update your MeshCore device's firmw
 plain language. No cables, no programmer — your node can download a new firmware from a neighbour and
 install it. (For the technical wire format, see [the OTA protocol spec](ota_protocol.md).)
 
+> **Credit.** OTA over LoRa is vk496's work (Valentin Kivachuk Burda): the `.mota` format, the protocol,
+> the firmware side and the original host tooling come from his MeshCore branch
+> [`feature/ota-lora`](https://github.com/vk496/MeshCore/tree/feature/ota-lora) and his pull request to
+> MeshCore, and the nRF52 bootloader apply from his `feature/ota-delta-apply` bootloader branch. Everything
+> here (format 3, the browser push page, the fixes) is built on that work.
+
 > **Is my node supported?** OTA works on **ESP32** boards (e.g. Heltec V3) and on the **RAK4631** (nRF52,
 > which needs the special MeshCore bootloader). Other boards build fine but can't self-update yet.
 
@@ -89,27 +95,31 @@ Pick one from the list by its **number**, and say **where** to put it:
 
 ```
 ota pull 1 flash            # stage it in this node's flash, to install here
-ota pull 1 folder           # capture it onto a connected motatool folder as <id>.mota (don't install here)
-ota pull 1 folder validate  # same capture, warm-started from a motatool --seed build (much faster; below)
+ota pull 1 folder           # capture it onto a connected host folder as <id>.mota (don't install here)
+ota pull 1 folder validate  # same capture, warm-started from a seed build on the host (much faster; below)
 ```
 
 The destination is required — `ota pull 1` on its own just shows the choices. **`flash`** is always
-available (stage here, then `ota install`). **`folder`** appears only while a `motatool serve` link is
+available (stage here, then `ota install`). **`folder`** appears only while a host folder link is
 attached (it shows the link, e.g. `folder: tcp 192.168.4.5`); it streams the firmware straight onto the
 host folder — nothing is staged on this node. That's how you grab an **exact copy of another device's
 firmware** off the mesh (to a `.mota` file) so you can later build a *delta* against firmware you don't
 otherwise have. (`ota get` is an alias.)
 
+> **Host needed for `folder`:** the host must answer the capture requests (`OP_STAT`/`BEGIN`/`WRITE`/`SREAD`/`FIN`,
+> see [the protocol spec §10.2](ota_protocol.md)). The browser push page does not (it only serves), and the
+> standalone `motatool` still writes and reads format 2, which this firmware refuses. So there is currently no
+> ready-made host for `folder` / `validate` with this firmware; use `flash`.
+
 **`validate` (warm-start, advanced).** Capturing a full image over the radio is slow. If you have a
-*similar* build on the computer (e.g. a fresh recompile of the same firmware), run motatool with
-`--seed <that.mota>` and add **`validate`**: the node fetches just the target's block fingerprints, keeps
+*similar* build on the computer (e.g. a fresh recompile of the same firmware), give the host that file as
+its seed and add **`validate`**: the node fetches just the target's block fingerprints, keeps
 every block your seed already matches, and pulls over the radio only the handful that actually differ —
 turning a ~30-minute capture into seconds. The result is still a byte-exact, verified copy of the target.
 
-*Where the seed comes from:* it is the **`--seed <file>` you pass to `motatool serve`** — **not** a file you
-drop into the capture (`--dir`) folder, which is only the destination and starts empty. There is exactly one
-configured seed. When you run `... folder validate`, the node asks motatool to begin the capture and motatool
-stamps that seed's payload into the fresh `.part` in the same step — so it is always the file you named, with
+*Where the seed comes from:* it is the one seed file configured on the host — **not** a file you
+drop into the capture folder, which is only the destination and starts empty. When you run
+`... folder validate`, the node asks the host to begin the capture and the host stamps that seed's payload into the fresh `.part` in the same step — so it is always the file you named, with
 no guessing. **`validate` is the switch:** a plain `folder` pull ignores any seed and fetches from scratch;
 re-running a `validate` pull re-begins fresh (it never resumes a stale partial). Nothing about the seed is
 trusted — every kept block is checked against the target's own fingerprints, so a mismatched or missing seed
@@ -119,7 +129,7 @@ The node fetches in the background, **at low priority**, a piece at a time — p
 neighbours at once. Check progress with `ota status`. You can keep using your node normally meanwhile.
 
 If a `folder` pull loses its link mid-transfer, `ota status` shows **paused** — the host keeps the
-partial and the pull resumes (filling only what's missing) the moment you reconnect motatool; it never
+partial and the pull resumes (filling only what's missing) the moment you reconnect the host; it never
 falls back to flash. To **stop** a download you no longer want:
 
 ```
@@ -252,20 +262,18 @@ is aimed at it specifically. On the node, once:
 ```
 ota key add <your signing public key>   # who may push updates
 ota config push trusted
+ota config autoinstall trusted          # also install a pushed update by itself (else: download only)
 ```
 
-From your computer, with any of your nodes on USB:
-
-```
-motatool serve --dir ./rollout --serial /dev/ttyACM0 --nudge <the remote node's public key>
-```
-
-No command line? Open `tools/mota/web/mota_push.html` in Chrome or Edge: it builds the signed update (also a
-small delta) in the browser and does the same through your USB node — see [its README](../tools/mota/web/README.md).
+From your computer, with any of your nodes on USB: open `tools/mota/web/mota_push.html` in Chrome or Edge.
+It builds the signed update (also a small delta) in the browser, serves it through your USB node and sends the
+update request to the remote node — see [its README](../tools/mota/web/README.md).
 
 Only that node reacts, and only to an update signed by a key it trusts — it checks the signature before it
 downloads anything, so nobody can push it an update you didn't sign, and no password is sent over the air.
-It then downloads, verifies and installs it by itself. Or by hand on the USB node: `ota nudge <pubkey> <mid>`.
+It then downloads and verifies it, and installs it by itself if `autoinstall` is `trusted`. With
+`autoinstall off` (the default) it keeps the update and waits for `ota install` (`ota status` says
+`install held (autoinstall off)`). Or by hand on the USB node: `ota nudge <pubkey> <mid>`.
 If the remote node restarts in the middle, just nudge it again; it carries on where it stopped.
 
 Don't want to leave the computer running? On the page, click **Hand over to the USB node** instead (or
@@ -292,23 +300,11 @@ folder of firmware files to the mesh — without storing them itself. Useful for
 remote area.
 
 1. Put the firmware files (`.mota` files — see below) in a folder on the computer.
-2. Install the helper tool once — the standalone `motatool` CLI (<https://github.com/vk496/motatool>) —
-   then point it at your node and the folder — over the node's **USB serial**, or over **WiFi** if it's
-   an ESP32 companion on your network:
-   ```
-   git clone https://github.com/vk496/motatool && cargo install --path ./motatool
-   # over USB serial:
-   motatool serve --dir ./my_firmware/ --serial /dev/ttyACM0 -v
-   # …or over WiFi (ESP32 companion): the seeder is on a DEDICATED port (5001), separate from the
-   # phone-app port (5000), so a phone can stay connected while you serve:
-   motatool serve --dir ./my_firmware/ --tcp 192.168.1.50:5001 -v
-   ```
-   It answers the node's requests; your node then advertises those updates to neighbours, who can
-   `ota get` them like any other. (A WiFi node prints its IP + seeder port to the serial log on connect.
-   Details: <https://github.com/vk496/motatool>.)
+2. Open `tools/mota/web/mota_push.html` in Chrome or Edge, connect the node over **USB serial** and click
+   *Start serving* (the page sends `ota folder on`). The page answers the node's requests; your node then
+   advertises those updates to neighbours, who can `ota get` them like any other.
 
-To stop, just stop the daemon — over WiFi the node auto-detaches when the connection closes; over USB you
-can also run `ota folder off` on the node. `ota folder` on its own lists what your node is offering.
+To stop, click *Disconnect* (the page sends `ota folder off`), or run `ota folder off` on the node. `ota folder` on its own lists what your node is offering.
 
 ### Everyone helps share
 
@@ -331,8 +327,10 @@ that only contains what changed). You get them by:
 - **Downloading a build.** This fork publishes a rolling **`dev-latest`** release on GitHub with the
   current firmware for many boards, each accompanied by a `.full.mota` and a tiny `.delta.mota`. Grab the
   one for your board to test.
-- **Building your own** with the `mota` packaging tool — see [tools/mota/README.md](../tools/mota/README.md)
-  (this is for people distributing updates, not everyday operators).
+- **Building your own** with the browser push page `tools/mota/web/mota_push.html` — it packages and signs a
+  `.mota` from your build (see [its README](../tools/mota/web/README.md)). This is for people distributing
+  updates, not everyday operators. (The standalone `motatool` CLI still makes format 2, which this firmware
+  refuses.)
 
 ---
 
@@ -357,9 +355,9 @@ that only contains what changed). You get them by:
 | Trust a signer | `ota key add <hex>` |
 | Update this node to one update (download + install) | `ota update <mid>` |
 | Allow signed updates to be pushed to this node | `ota config push trusted` |
-| Push an update to one remote node | `ota nudge <pubkey> <mid>` (or `motatool serve … --nudge <pubkey>`) |
+| Push an update to one remote node | `ota nudge <pubkey> <mid>` (or the push page) |
 | Keep an update on this node for others (no computer needed) | `ota host <mid>` (then `ota host nudge <pubkey>`) |
-| Relay a folder (gateway) | `ota folder on` + the seeder daemon |
+| Relay a folder (gateway) | `ota folder on` + the push page (*Start serving*) |
 | List what I'm offering | `ota folder` |
 
 (Older names still work too: `neighbors`/`updates` = `ls`, `pull` = `get`, `applydelta`/`apply` = `install`, `drop`/`stop` = `cancel`.)
