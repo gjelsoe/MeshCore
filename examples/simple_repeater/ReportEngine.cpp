@@ -32,8 +32,13 @@ void MyMesh::_scriptLoad() {
 #endif
   if (f) {
     ScriptRulesSerializer ser(_scriptRuleCount, _scriptRules, _bootConfig, _batt_fwd_report);
-    ser.loadSerial(f);
+    bool ok = ser.loadSerial(f);
     f.close();
+    if (!ok) {
+      // Unreadable or old-format rule data: never keep a rule count without the rules
+      memset(_scriptRules, 0, sizeof(_scriptRules));
+      _scriptRuleCount = 0;
+    }
     if (_scriptRuleCount > MAX_SCRIPT_RULES) _scriptRuleCount = MAX_SCRIPT_RULES;
     MESH_DEBUG_PRINTLN("ScriptEngine: loaded %d rules (JSON)", (int)_scriptRuleCount);
     return;
@@ -206,23 +211,27 @@ void MyMesh::_scriptSendMessage(const ScriptRule &rule, const char *text) {
 //  EVALUATE RULES  (called from loop() every minute)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-void MyMesh::_scriptEvaluate() {
+// forceIdx >= 0: test mode — send only that rule now (0-based), ignoring its enabled flag,
+// interval, at: time and trigger condition. The battery-forwarding check is skipped.
+void MyMesh::_scriptEvaluate(int forceIdx) {
   uint32_t now = getRTCClock()->getCurrentTime();
   uint16_t bat_mv = board.getBattMilliVolts();
   float temp_f = board.getMCUTemperature(); // NaN if not supported by target
   int16_t noise_dbm = (int16_t)_radio->getNoiseFloor();
 
   for (uint8_t i = 0; i < _scriptRuleCount; i++) {
+    if (forceIdx >= 0 && i != (uint8_t)forceIdx) continue;
+    const bool force = (forceIdx >= 0);
     ScriptRule &r = _scriptRules[i];
-    if (!r.enabled) continue;
+    if (!force && !r.enabled) continue;
 
     // Enforce minimum interval
     uint32_t effective_interval = max((uint32_t)SCRIPT_MIN_INTERVAL_SECS, r.interval_secs);
-    if (r.last_fired != 0 && (now - r.last_fired) < effective_interval) continue;
+    if (!force && r.last_fired != 0 && (now - r.last_fired) < effective_interval) continue;
 
     // If at_hour is set, only fire within the correct minute window.
     // Reuse already-fetched timestamp (now) to avoid a second RTC call.
-    if (r.at_hour != -1) {
+    if (!force && r.at_hour != -1) {
       uint8_t cur_hour = (now % 86400) / 3600;
       uint8_t cur_minute = (now % 3600) / 60;
       if (cur_hour != (uint8_t)r.at_hour || cur_minute != (uint8_t)r.at_minute) continue;
@@ -295,6 +304,11 @@ void MyMesh::_scriptEvaluate() {
       break;
     }
 
+    if (force && isnan(temp_f) &&
+        (r.trigger == TRIGGER_TEMP_BELOW || r.trigger == TRIGGER_TEMP_ABOVE ||
+         (r.trigger == TRIGGER_PERIODIC && r.report_var == REPORT_TEMP)))
+      continue; // no temperature sensor on this target: nothing to report
+    if (force) fire = true;
     if (!fire) continue;
 
     // Build message — replace {value} and {unit} in the template
@@ -335,7 +349,7 @@ void MyMesh::_scriptEvaluate() {
   }
 
   // Check if battery forwarding state has changed since last eval
-  if (_batt_fwd_report && _bootConfig.enabled && _bootConfig.chan_name[0] != 0) {
+  if (!(forceIdx >= 0) && _batt_fwd_report && _bootConfig.enabled && _bootConfig.chan_name[0] != 0) {
     bool cur = batt_fwd_suspended;
     if (cur != _batt_fwd_last) {
       _batt_fwd_last = cur;
@@ -561,9 +575,7 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
       snprintf(reply, 160, "Err - invalid index (1..%d)", (int)_scriptRuleCount);
       return;
     }
-    // Reset last_fired so _scriptEvaluate() fires immediately
-    _scriptRules[idx].last_fired = 0;
-    _scriptEvaluate();
+    _scriptEvaluate(idx);
     snprintf(reply, 160, "OK - rule %d tested", idx + 1);
     return;
   }
@@ -640,7 +652,7 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
     while (*p && *p != ' ')
       p++; // skip past the number
 
-    // Parse channel: @hash:NAME, @private:KEY or @dm:PUBHASH
+    // Parse channel: @hash:NAME or @private:KEY
     // Skip optional at:HH:MM token if it appears before the channel
     while (*p == ' ')
       p++;
@@ -651,7 +663,7 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
         p++;
     }
     if (*p != '@') {
-      strcpy(reply, "Err - expected @hash:NAME, @private:KEY or @dm:PUBHASH");
+      strcpy(reply, "Err - expected @hash:NAME or @private:KEY");
       return;
     }
     p++;
@@ -752,7 +764,7 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
         strcpy(reply, "Boot message: not set");
       } else {
         const char *ct = _bootConfig.chan_type == CHAN_HASH ? "hash" : "private";
-        snprintf(reply, 160, "Boot: @%s:%s%s%s \"%s\"", ct, _bootConfig.chan_name,
+        snprintf(reply, 160, "Boot: @%s:%s%s%s%s \"%s\"", ct, _bootConfig.chan_name,
                  _bootConfig.zero_hop ? " @zerohop" : "", _bootConfig.scope_name[0] ? " @scope:" : "",
                  _bootConfig.scope_name[0] ? _bootConfig.scope_name : "", _bootConfig.message);
       }
@@ -778,11 +790,11 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
         _bootConfig.scope_name[si] = 0;
       }
 
-      // Parse channel: @hash:NAME, @private:KEY or @dm:PUBHASH
+      // Parse channel: @hash:NAME or @private:KEY
       while (*p == ' ')
         p++;
       if (*p != '@') {
-        strcpy(reply, "Err - expected @hash:NAME, @private:KEY or @dm:PUBHASH");
+        strcpy(reply, "Err - expected @hash:NAME or @private:KEY");
         return;
       }
       p++;

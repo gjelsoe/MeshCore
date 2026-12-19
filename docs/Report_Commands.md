@@ -73,7 +73,7 @@ report del 1
 
 ### `report clear`
 
-Deletes all rules.
+Deletes all rules. The boot message (`report boot`) and the `batt_fwd` setting are not affected — use `report boot clear` and `report batt_fwd off` for those.
 
 ```
 report clear
@@ -83,7 +83,7 @@ report clear
 
 ### `report test <n>`
 
-Forces rule `n` to fire immediately, regardless of trigger condition, interval, or `at:` time. Useful for verifying channel setup and message formatting.
+Sends rule `n` immediately, regardless of whether it is enabled, its trigger condition, interval or `at:` time. Only that rule is sent; other rules are not evaluated. The message contains the current measured value. The rule's interval timer is restarted. If the target has no temperature sensor, a temperature rule sends nothing. Useful for verifying channel setup and message formatting.
 
 ```
 report test 1
@@ -252,7 +252,9 @@ Example messages and resulting output (node name = `DK-REP-01`):
 
 ## Storage
 
-Rules are stored in JSON format at `/report_rules.json` on the filesystem. The format is human-readable and backward compatible — new fields added in future versions will default to safe values when loading older files.
+Rules, the boot message and the `batt_fwd` setting are all stored in one JSON file, `/report_rules.json`, on the filesystem. Changes made from the CLI are saved shortly afterwards from the main loop, not instantly. The format is human-readable and backward compatible — new fields added in future versions will default to safe values when loading older files.
+
+If the file cannot be read (for example after a format change), all rules are dropped and must be added again; the boot message is restored if it could be read.
 
 If a binary rule file from an older version is found at boot (`/report_rules`), it is automatically migrated to JSON format and the binary file is deleted.
 

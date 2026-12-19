@@ -149,7 +149,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   void _scriptSave();
   void _scriptSendMessage(const ScriptRule& rule, const char* text);
   void _scriptSendBootMessage();
-  void _scriptEvaluate();
+  void _scriptEvaluate(int forceIdx = -1);
 #endif
 #if defined(WITH_RS232_BRIDGE)
   RS232Bridge bridge;
