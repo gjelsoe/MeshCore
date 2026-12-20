@@ -156,3 +156,33 @@ TEST(OtaFlashPlan, InplaceMemorySizeFromPatchHeader) {
   EXPECT_EQ(mota_inplace_memory_size(cut, sizeof cut), 0u);
   EXPECT_EQ(mota_inplace_memory_size(p608, 1), 0u);
 }
+
+// Codec 4: the app decodes the whole LZMA stream with the bootloader's own decoder before approving.
+#include "helpers/ota/OtaInplaceLzma.h"
+#include "inplace_lzma_vectors.h"
+#include <vector>
+
+TEST(OtaInplaceLzma, DecodesTheBootloaderVector) {
+  InplaceLzmaInfo li; const char* why = "";
+  ASSERT_TRUE(mota_inplace_lzma_check(INPLACE_LZMA_PAYLOAD, sizeof(INPLACE_LZMA_PAYLOAD), li, &why)) << why;
+  EXPECT_EQ(li.patch_len, INPLACE_LZMA_PATCH_LEN);
+  EXPECT_EQ(li.memory_size, mota_inplace_memory_size(INPLACE_PATCH_HEAD, sizeof(INPLACE_PATCH_HEAD)));
+  EXPECT_EQ(li.memory_size, 0x98000u);
+}
+
+TEST(OtaInplaceLzma, RefusesWhatTheBootloaderCannotDecode) {
+  InplaceLzmaInfo li; const char* why = "";
+  std::vector<uint8_t> p(INPLACE_LZMA_PAYLOAD, INPLACE_LZMA_PAYLOAD + sizeof(INPLACE_LZMA_PAYLOAD));
+  auto bad = [&](std::vector<uint8_t> v) { return !mota_inplace_lzma_check(v.data(), (uint32_t)v.size(), li, &why); };
+  { auto v = p; v[0] = 0x5d; EXPECT_TRUE(bad(v)); }                    // lc=3 lp=0 pb=2 (the LZMA default)
+  { auto v = p; v[3] = 0x01; EXPECT_TRUE(bad(v)); }                    // 64 KB+ dictionary
+  { auto v = p; for (int i = 5; i < 13; i++) v[i] = 0xff; EXPECT_TRUE(bad(v)); }   // size unknown (end marker)
+  { auto v = p; v.resize(v.size() / 2); EXPECT_TRUE(bad(v)); }        // cut short
+  { auto v = p; v[5] = (uint8_t)(v[5] + 1); EXPECT_TRUE(bad(v)); }    // header claims one byte more
+  { auto v = p; v[v.size() / 2] ^= 0x55; EXPECT_TRUE(bad(v)); }       // corrupt in the middle
+}
+
+TEST(OtaFlashPlan, InplaceMemorySizeNeedsAnInplacePatch) {
+  const uint8_t seq[] = { 0x00, 0x80, 0x80, 0x4c };                 // type 0 = sequential
+  EXPECT_EQ(mota_inplace_memory_size(seq, sizeof seq), 0u);
+}

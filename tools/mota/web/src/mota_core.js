@@ -24,7 +24,9 @@
   const ENDF_LEN = 56;
   const FORMAT_VER = 3, HASH_LEN = 8, MFL = 233, SIGNED_LEN = 165, HEADER_LEN = 8;
   const HASH_ALGO_SHA256 = 0x12, FLAG_FULL = 0x01, FLAG_SIGNED = 0x02;
-  const CODEC = { FULL: 0, SEQUENTIAL: 1, INPLACE: 2, SEQUENTIAL_LZMA: 3 };
+  // INPLACE_LZMA: the nRF52 in-place patch wrapped in "LZMA alone" (same fixed settings as SEQUENTIAL_LZMA); the
+  // bootloader decodes it while applying. Needs a bootloader with codec 4 in its codec mask.
+  const CODEC = { FULL: 0, SEQUENTIAL: 1, INPLACE: 2, SEQUENTIAL_LZMA: 3, INPLACE_LZMA: 4 };
   const OFF = { FORMAT_VER: 0, FLAGS: 1, HASH_ALGO: 2, TARGET_ID: 3, FW_VERSION: 7, IMAGE_SIZE: 11,
     PAYLOAD_SIZE: 15, BLOCK_SIZE_LOG2: 19, MERKLE_ROOT: 20, IMAGE_HASH: 28, PAYLOAD_HASH: 60, CODEC_ID: 92,
     HW_ID: 93, BASE_HASH: 125, SIGNER: 133, SIGNATURE: 165, APPROVAL: 229 };
@@ -256,9 +258,11 @@
       codec = patchType === 'in-place' ? CODEC.INPLACE : CODEC.SEQUENTIAL;
       const run = encode || (async (k, f, t) => (k === 'in-place' ? encodeInPlace(f, t) : encodeSequential(f, t)));
       payload = await run(patchType, base, image);
-      if (codec === CODEC.SEQUENTIAL && compress !== 'crle') {
+      if (compress !== 'crle') {                  // LZMA when smaller (or asked for); Off keeps the plain patch
         const wrapped = await (wrap || (async (p) => lzmaWrap(p)))(payload);
-        if (compress === 'lzma' || wrapped.length < payload.length) { payload = wrapped; codec = CODEC.SEQUENTIAL_LZMA; }
+        if (compress === 'lzma' || wrapped.length < payload.length) {
+          payload = wrapped; codec = codec === CODEC.INPLACE ? CODEC.INPLACE_LZMA : CODEC.SEQUENTIAL_LZMA;
+        }
       }
       baseHash = b.bodyHash;
     }
@@ -333,7 +337,7 @@
   /** The motatool auto-name: `<hw>_<target8>_v<ver>_<full|seqdelta|ipdelta>_<mid8>.mota`. */
   function suggestedName(m) {
     const kind = m.codec === CODEC.FULL ? 'full' : m.codec === CODEC.SEQUENTIAL ? 'seqdelta'
-      : m.codec === CODEC.SEQUENTIAL_LZMA ? 'seqlzdelta' : 'ipdelta';
+      : m.codec === CODEC.SEQUENTIAL_LZMA ? 'seqlzdelta' : m.codec === CODEC.INPLACE_LZMA ? 'iplzdelta' : 'ipdelta';
     const hw = (m.hwId || 'fw').replace(/[^A-Za-z0-9_.-]/g, '_');
     return `${hw}_${m.targetId.toString(16).toUpperCase().padStart(8, '0')}_v${versionStr(m.fwVersion)}_${kind}_${toHex(m.mid)}.mota`;
   }

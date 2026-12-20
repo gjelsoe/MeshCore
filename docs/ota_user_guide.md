@@ -150,7 +150,8 @@ added the signer's key, an unsigned/untrusted image will only install with this 
 automatically.)
 
 > **nRF52: how big an update can be.** An nRF52 node installs a *delta* (the difference from the firmware it
-> runs) and must store it before installing. A companion has room for 86,016 B. A **repeater or sensor** with
+> runs) and must store it before installing. With the current MeshCore bootloader the delta can be
+> LZMA-compressed, about half the size (`ota self` shows `codecs=0x14`). A companion has room for 86,016 B. A **repeater or sensor** with
 > the current MeshCore bootloader has room for 188,416 B (`ota` shows `bl:apply+resume+high`); `ota self`
 > shows the limit as `max delta`. A bigger delta is refused with "update too large to install here". Then
 > update in two steps via a version in between, or once over USB/Bluetooth.

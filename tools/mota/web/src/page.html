@@ -94,10 +94,10 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-
           <option value="sequential">Sequential (ESP32 A/B)</option>
           <option value="in-place">In-place (nRF52 OTAFIX bootloader)</option>
         </select>
-        <label for="compress">Compression (ESP32 delta)</label>
+        <label for="compress">Compression</label>
         <select id="compress">
           <option value="auto">Automatic: LZMA when smaller</option>
-          <option value="crle">Off: works with any OTA firmware</option>
+          <option value="crle">Off: for older OTA firmware / nRF52 bootloaders</option>
         </select>
       </div>
       <div>

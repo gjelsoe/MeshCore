@@ -22,6 +22,7 @@
   #include "OtaSelf.h"
   #include "OtaFlashLayout_nrf52.h"
   #include "OtaBlInfo.h"            // read the bootloader capability marker before arming an apply
+  #include "OtaInplaceLzma.h"       // codec 4: decode the LZMA stream once before approving
   #include "flash/flash_nrf5x.h"  // Adafruit core internal-flash driver (has its own extern "C")
   #include "nrf.h"
   #include "nrf_soc.h"
@@ -474,7 +475,8 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
   st = ApplyState();
   MotaManifest m;
   if (!mota_parse(buf, len, m)) { strcpy(msg, "parse failed"); return false; }
-  if (m.is_full() || m.codec_id != CODEC_DETOOLS_INPLACE) { strcpy(msg, "not an in-place delta"); return false; }
+  if (m.is_full() || (m.codec_id != CODEC_DETOOLS_INPLACE && m.codec_id != CODEC_DETOOLS_INPLACE_LZMA)) {
+    strcpy(msg, "not an in-place delta"); return false; }
   st.image_size = m.image_size;
   memcpy(st.image_hash, m.image_hash, 32);
   st.manifest_ok = true;
@@ -511,7 +513,15 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
   //     delta is staged lower; the bootloader would refuse it (blrc BC), so say why here instead.
   {
     const uint32_t base = mota_nrf52_app_base();
-    const uint32_t mem = mota_inplace_memory_size(m.payload, m.payload_size);
+    uint32_t mem = 0;
+    if (m.codec_id == CODEC_DETOOLS_INPLACE_LZMA) {
+      // decode the whole stream once, as the bootloader will: it can only fail there after its commit point
+      InplaceLzmaInfo li; const char* why = "";
+      if (!mota_inplace_lzma_check(m.payload, m.payload_size, li, &why)) { snprintf(msg, 159, "%s", why); return false; }
+      mem = li.memory_size;
+    } else {
+      mem = mota_inplace_memory_size(m.payload, m.payload_size);
+    }
     const uint32_t at = (uint32_t)(uintptr_t)buf;
     if (!base || !mem || at < base || at - base < mem) {
       const uint32_t top = mota_nrf52_stage_top();

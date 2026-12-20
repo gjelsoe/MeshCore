@@ -62,6 +62,10 @@ static const uint8_t  CODEC_DETOOLS_INPLACE      = 2;
 // the header). Several times smaller on the air when code moved; the node unwraps it while applying, so the
 // detools apply path is unchanged (OtaLzma.h). Nodes that don't list it in codecOk() never fetch it.
 static const uint8_t  CODEC_DETOOLS_SEQUENTIAL_LZMA = 3;
+// A detools IN-PLACE patch (nRF52) wrapped the same way. The OTAFIX bootloader unpacks it while applying, with a
+// small decoder fixed to these settings (ota_lzma.h); the app decodes it once before approving
+// (OtaInplaceLzma.h). Only fetched by nodes whose bootloader lists codec 4 in its codec mask.
+static const uint8_t  CODEC_DETOOLS_INPLACE_LZMA = 4;
 
 // ---- firmware version ------------------------------------------------------
 // The comparable uint32 carried in the manifest + EndF identity: MAJOR<<24 | MINOR<<16 | PATCH<<8 | PRE.

@@ -39,7 +39,7 @@ bool TailMotaSource::open(ReadFn rd, void* ctx, uint32_t slot_size, uint32_t ima
   MotaManifest m;
   if (!rd(ctx, start + 8, mf, MOTA_MFL) || !mota_parse_manifest(mf, MOTA_MFL, m)) { *why = "bad manifest"; return false; }
   bool seq = m.codec_id == CODEC_DETOOLS_SEQUENTIAL || m.codec_id == CODEC_DETOOLS_SEQUENTIAL_LZMA;
-  bool inpl = allow_inplace && m.codec_id == CODEC_DETOOLS_INPLACE;
+  bool inpl = allow_inplace && (m.codec_id == CODEC_DETOOLS_INPLACE || m.codec_id == CODEC_DETOOLS_INPLACE_LZMA);
   if (m.is_full() || (!seq && !inpl)) {
     *why = allow_inplace ? "not a delta" : "not a sequential delta"; return false;
   }

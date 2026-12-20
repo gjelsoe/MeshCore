@@ -97,9 +97,9 @@ inline bool mota_nrf52_high_stage_ok(bool role_keeps_free, uint32_t flash_end, b
 // The apply workspace a detools in-place patch was built for (its --inplace-memory): the header is
 // [type<<4 | compression] then memory_size as a detools size varint (6 value bits, then 7 per byte, bit 7 =
 // more). The bootloader writes [app base, app base + this) and refuses a container staged below that end.
-// Returns 0 if the header is not readable.
+// Returns 0 if the header is not readable or the patch is not an in-place one (type 1 in the high nibble).
 inline uint32_t mota_inplace_memory_size(const uint8_t* patch, uint32_t len) {
-  if (len < 2) return 0;
+  if (len < 2 || ((patch[0] >> 4) & 7) != 1) return 0;
   uint32_t i = 1, v = patch[1] & 0x3fu, sh = 6;
   while (patch[i] & 0x80u) {
     if (++i >= len || sh > 27) return 0;

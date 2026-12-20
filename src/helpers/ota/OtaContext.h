@@ -242,6 +242,8 @@ struct OtaContext {
     // a node only fetches firmware it can apply: ESP32 A/B -> sequential, nRF52 single-slot -> in-place
 #if defined(NRF52_PLATFORM)
     manager.set_apply_codec(CODEC_DETOOLS_INPLACE);
+    if (bootloaderCaps().codec_mask & (1u << CODEC_DETOOLS_INPLACE_LZMA))
+      manager.set_apply_codec2(CODEC_DETOOLS_INPLACE_LZMA);   // ~half the size; this bootloader unpacks it
 #elif defined(ESP32_PLATFORM)
     manager.set_apply_codec(CODEC_DETOOLS_SEQUENTIAL);   // preferred (streams straight to the slot)
     manager.set_apply_codec2(CODEC_DETOOLS_INPLACE);     // also accepted -> a single in-place .mota fits both

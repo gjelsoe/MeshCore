@@ -163,7 +163,7 @@ off  size   field            notes
 20   8      merkle_root      sha2-256:8 over PAYLOAD blocks (§6); its first 4 bytes are the manifest_id
 28   32     image_hash       sha2-256:32 of the reconstructed image — SECURITY anchor
 60   32     payload_hash     sha2-256:32 of PAYLOAD — checked before a download is COMPLETE / re-seeded
-92   1      codec_id         0=full/raw, 1=detools-sequential, 2=detools-in-place, 3=detools-sequential+LZMA
+92   1      codec_id         0=full/raw, 1=detools-sequential, 2=detools-in-place, 3=detools-sequential+LZMA, 4=detools-in-place+LZMA
 93   32     hw_id            NUL-padded ASCII hardware tag (e.g. "RAK4631"); same tag => bootable-compatible.
                              SIGNED. Applier refuses a mismatch (brick-safety); empty on either side = skip.
 125  8      base_hash        sha2-256:8 of the BASE image's BODY (== that build's EndF.body_hash). 0 if FULL.
@@ -209,6 +209,7 @@ cover `approval` or `leaves[]`:
 | 1 | detools **sequential** | random read of base + sequential write of result → ESP32 A→B inactive slot. |
 | 2 | detools **in-place** | bounded scratch; rewrites the app region in place → nRF52 single-slot. |
 | 3 | detools **sequential + LZMA** | codec 1's CRLE patch wrapped in an "LZMA alone" stream → ESP32 A/B. |
+| 4 | detools **in-place + LZMA** | codec 2's CRLE patch wrapped the same way → nRF52, bootloader with codec 4. |
 
 For deltas, `base_hash` = the base build's `EndF.body_hash` (sha2-256:8 of its BODY). A node applies a
 delta only if `base_hash` matches its own `EndF.body_hash`. After applying, the result MUST hash
@@ -216,7 +217,7 @@ delta only if `base_hash` matches its own `EndF.body_hash`. After applying, the 
 
 **A fetcher only requests firmware it can apply.** Each node declares the codec(s) it can apply
 (`set_apply_codec`/`_codec2`/`_codec3`): ESP32 accepts `full` + `sequential` (+ `in-place`, + `sequential+LZMA`), nRF52 accepts
-`full` + `in-place`. `CODEC_FULL` is always acceptable. A `.mota` with an unsupported codec is rejected at
+`full` + `in-place` (+ `in-place+LZMA` when its bootloader's `codec_mask` has bit 4). `CODEC_FULL` is always acceptable. A `.mota` with an unsupported codec is rejected at
 discovery time, before any blocks are requested.
 
 **Codec 3 (LZMA wrapper).** When code moves (almost every real change), bsdiff's diff stream is full of small
@@ -228,8 +229,21 @@ CRLE patch, so the apply path (detools, base check, `image_hash`) is unchanged; 
 (`OtaLzma.h`, LzmaDec from the 7-Zip/LZMA SDK, ~9 KB heap) and refuses a dictionary above 64 KB. `merkle_root`
 and `payload_hash` cover the wrapped bytes (what travels). Packagers choose per package (the browser
 page's "Compression: Automatic"): the smaller of codec 1 and codec 3 — CRLE wins
-when almost nothing changed (a version-string-only delta: 132 B CRLE vs 151 B LZMA). nRF52 keeps codec 2 (its
-bootloader decodes CRLE only); a node that doesn't accept codec 3 never fetches it.
+when almost nothing changed (a version-string-only delta: 132 B CRLE vs 151 B LZMA). A node that doesn't accept
+codec 3 never fetches it.
+
+**Codec 4 (LZMA wrapper, nRF52).** The same wrapper around codec 2's CRLE in-place patch, with the same fixed
+settings (props 0x00, 4 KB dictionary, real size in the header). The OTAFIX bootloader unpacks it while it
+applies, with a small decoder fixed to those settings (`ota_lzma.c`, ~1.2 KB of code, ~8.6 KB of RAM; the same
+file is `src/helpers/ota/lzma/ota_lzma.c` here): the payload is read straight from the staged container and
+detools pulls the decoded patch through it, also when an interrupted apply resumes (decoded again from the start).
+The bootloader announces it with bit 4 in `codec_mask` (`ota self`: `codecs=0x14`); only then does the node
+accept codec 4. Before it approves, the app decodes the whole stream once with that decoder
+(`OtaInplaceLzma.h`): the bootloader can only notice a broken stream after its commit point. A header the decoder
+cannot use is refused by the bootloader before any write (`blrc` `0xBD`). Staging limits (§12) apply to the
+staged, compressed container. Measured on a T096: 18.13.16 → 19.0.1 drops from 157,038 B (codec 2) to 81,589 B,
+which fits the normal staging area. The page's "Compression: Automatic" picks the smaller of codec 2 and 4;
+"Off" keeps codec 2 for nodes whose bootloader predates codec 4.
 
 Compression is internal to the detools patch and must be supported by the applier. Patches are produced by
 **detools 0.53.0** (`tools/mota` → `detools.create_patch`) and decoded on-device by detools' embeddable C
