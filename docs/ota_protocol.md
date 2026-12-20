@@ -580,7 +580,7 @@ leaf and the payload hashes to `payload_hash`; ≤ 512 blocks. `ota status` show
 Costs no flash; one hash of the running image at boot.
 
 **nRF52** (single slot, in-place delta, codec 2): the `.mota` is staged bottom-aligned below the bootloader's
-journal page, above the in-place apply workspace (`APP_BASE + INPLACE_MEMORY`), and after applying the
+journal page (low or high layout, §12), above the in-place apply workspace (`APP_BASE + INPLACE_MEMORY`), and after applying the
 bootloader only clears its approval (bit-clear, no erase). So the container usually survives the update.
 `ota_open_tail` checks `[APP_BASE, STAGE_TOP)` the same way (in-place accepted here), on the first OTA tick when
 no download owns the staging area. It stops being offered as soon as the staging area is reused: a new
@@ -886,6 +886,22 @@ ota dev ...                        bring-up helpers (stage/recv/serve/verify)
   every combination ends in the new image (or, before the commit point, the untouched old one).
   Compatibility: an older bootloader finds the new app's container (it just scans below `FS_START`); an
   older app's container overlaps the journal page, so a journalling bootloader refuses it (nothing applied).
+
+  **High staging (bootloader feature `MOTA_BL_FEAT_HIGH_STAGE`, 0x02).** Repeater and sensor builds create
+  no ExtraFS, so `0xD4000..0xED000` is free. There the app stages below `MOTA_NRF52_STAGE_TOP_HIGH` (0xEC000,
+  the page under InternalFS, which is then the journal) and requests the apply with `GPREGRET = 0x6B` instead
+  of `0x6A`. Room for a staged in-place delta: 188,416 B instead of 86,016 B (S140 v6; 4 KB less on v7).
+  The app uses it only when all three agree (`mota_nrf52_stage_top`): the role overrides
+  `mota_nrf52_role_keeps_extrafs_free()`, the link map's `__flash_arduino_end` reaches InternalFS (an
+  `*_extrafs` ldscript ends at 0xD4000), and the bootloader announces the feature. The bootloader cannot see
+  the role, so it uses the high layout only on a `0x6B` request or when a high journal is already active;
+  a low request never scans, erases or writes above `0xD3000`, and a high journal that names no valid
+  container is left untouched (on a companion that page is ExtraFS data). `ota` shows `bl:…+high`.
+
+  **Workspace check.** The bootloader rebuilds the image in `[APP_BASE, APP_BASE + memory_size)` (the
+  `--inplace-memory` in the detools header) while it reads the patch from the container, so the container
+  must start at or above that end. A larger delta is staged lower; the app refuses to approve it ("update too
+  large to install here") and the bootloader refuses it before the commit point (`blrc` `0xBC`).
 
 The signature proves author authenticity; `approval` proves local owner consent — both required to apply.
 

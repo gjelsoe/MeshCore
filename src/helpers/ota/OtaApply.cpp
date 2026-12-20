@@ -443,14 +443,21 @@ bool ota_apply_verify_slot(ApplyState&) { return false; }
 bool ota_apply_commit() { return false; }
 bool ota_apply_detools_mota(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg) { st = ApplyState(); strcpy(msg, "use ota_apply_mota_nrf52"); return false; }
 
+// Default for every build: ExtraFS (companion) or unknown, so stage below 0xD3000. Repeater and sensor
+// main.cpp override this (they keep 0xD4000..0xED000 free), see mota_nrf52_stage_top().
+__attribute__((weak)) bool mota_nrf52_role_keeps_extrafs_free() { return false; }
+
 void ota_reboot_to_apply() {                   // public: set the apply magic + reset (does not return)
+  // tell the bootloader which layout the container was staged in (low 0x6A / high 0x6B, OtaFlashLayout_nrf52.h)
+  const uint8_t magic = mota_nrf52_stage_top() == MOTA_NRF52_STAGE_TOP_HIGH ? GPREGRET_OTA_APPLY_HIGH
+                                                                              : GPREGRET_OTA_APPLY;
   uint8_t sd_en = 0;
   sd_softdevice_is_enabled(&sd_en);
   if (sd_en) {                                 // POWER is SD-restricted while the SoftDevice runs
     sd_power_gpregret_clr(0, 0xFFFFFFFF);
-    sd_power_gpregret_set(0, GPREGRET_OTA_APPLY);
+    sd_power_gpregret_set(0, magic);
   } else {
-    NRF_POWER->GPREGRET = GPREGRET_OTA_APPLY;
+    NRF_POWER->GPREGRET = magic;
   }
   NVIC_SystemReset();                          // does not return
 }
@@ -498,6 +505,23 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
   SelfFwInfo fi;
   if (!ota_self_firmware(fi) || !fi.valid) { strcpy(msg, "cannot read running firmware (no EndF)"); return false; }
   if (!m.base_hash || memcmp(m.base_hash, fi.body_hash, 8) != 0) { strcpy(msg, "not built for the running firmware (base mismatch)"); return false; }
+
+  // 2b) room: the bootloader rebuilds the image in [app base, app base + the patch's workspace) and reads the
+  //     patch from the staged container, so the container must start at/above the workspace end. A larger
+  //     delta is staged lower; the bootloader would refuse it (blrc BC), so say why here instead.
+  {
+    const uint32_t base = mota_nrf52_app_base();
+    const uint32_t mem = mota_inplace_memory_size(m.payload, m.payload_size);
+    const uint32_t at = (uint32_t)(uintptr_t)buf;
+    if (!base || !mem || at < base || at - base < mem) {
+      const uint32_t top = mota_nrf52_stage_top();
+      const uint32_t room = (base && mem && top > base + mem) ? top - base - mem : 0;
+      snprintf(msg, 159, "update too large to install here: %u B, room for %u B above the apply workspace%s",
+               (unsigned)len, (unsigned)room,
+               top == MOTA_NRF52_STAGE_TOP_HIGH ? "" : " (repeater/sensor with a newer bootloader: 188416 B)");
+      return false;
+    }
+  }
   st.slot_ok = true;
 
   // 3) signature (only if the .mota is signed): valid Ed25519 AND signer in this device's allowlist

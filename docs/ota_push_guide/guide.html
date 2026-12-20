@@ -284,6 +284,11 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
   <tr><td>"Base mismatch" or the node refuses the update</td><td>The update was built from a different firmware
     than the node runs. Compare <code>this fw …</code> from <code>ota</code> on the node with the summary, and
     build again from the right file. <code>ota status</code> shows <code>refused:</code> and the reason.</td></tr>
+  <tr><td>Yellow note: "Larger than the normal nRF52 staging area"</td><td>The update is bigger than a
+    companion can store (86,016 B). A repeater or sensor whose bootloader supports high staging can still
+    install it, up to 188,416 B: <code>ota</code> on that node shows <code>bl:apply+resume+high</code>. If the
+    note says no node can install it, update in two steps via a version in between, or once over USB or
+    Bluetooth. The node itself says "update too large to install here" if it cannot.</td></tr>
   <tr><td>Hand-over: "not signed by a trusted key"</td><td>Run <code>ota key add &lt;your signing public
     key&gt;</code> on the <b>USB node</b>, then click <i>Hand over to the USB node</i> again.</td></tr>
   <tr><td>Hand-over: "cannot host updates"</td><td>The USB node's firmware is too old for hand-over. Update it, or

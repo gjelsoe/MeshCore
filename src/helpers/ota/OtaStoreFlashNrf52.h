@@ -4,9 +4,11 @@
 
 #include "OtaStore.h"
 #include "OtaFlashLayout_nrf52.h"
+#include "OtaBlInfo.h"           // mota_nrf52_stage_top(): low or high staging layout
 
 // Persistent flash-backed OtaStore for nRF52 (RAK4631). Stages the received `.mota` in the free flash
-// below the apply-journal page (STAGE_TOP = FS_START - 4 KB), bottom-aligned so it ends near STAGE_TOP and the
+// below the apply-journal page (STAGE_TOP = FS_START - 4 KB; on repeater/sensor builds with a bootloader that
+// supports it the high layout, STAGE_TOP_HIGH = 0xEC000), bottom-aligned so it ends near STAGE_TOP and the
 // bootloader can scan for it. Survives reboot — the whole point — so the bootloader can apply the
 // staged delta on the next boot.
 //
@@ -62,7 +64,7 @@ public:
   void set_on_reuse(void (*fn)(void*), void* ctx) { _on_reuse = fn; _on_reuse_ctx = ctx; }
   bool write(uint32_t offset, const uint8_t* data, uint32_t len) override;
   bool read(uint32_t offset, uint8_t* buf, uint32_t len) const override;
-  uint32_t capacity() const override { uint32_t b = mota_nrf52_app_base(); return b ? MOTA_NRF52_STAGE_TOP - b : 0; }
+  uint32_t capacity() const override { uint32_t b = mota_nrf52_app_base(); return b ? mota_nrf52_stage_top() - b : 0; }
   uint32_t staged_size() const override { return _total; }
   void clear() override { _total = 0; _pay_idx = 0; _flushed = false; }
   bool set_meta_size(uint32_t meta_bytes) override { return meta_bytes <= PG; }  // leaves must fit page 0

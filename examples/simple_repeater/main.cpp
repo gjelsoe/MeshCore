@@ -6,6 +6,14 @@
 // PowerSaving variant
 #include "helpers/PowerSaving.h"
 
+#if defined(NRF52_PLATFORM) && defined(ENABLE_OTA)
+namespace mesh { namespace ota {
+// This firmware creates no ExtraFS, so 0xD4000..0xED000 is free and OTA may stage a large delta there
+// (high staging layout, used only if the link map and the bootloader agree: OtaBlInfo.h).
+bool mota_nrf52_role_keeps_extrafs_free() { return true; }
+} }
+#endif
+
 #ifdef ETHERNET_ENABLED
   #define ETHERNET_CLI_BANNER "MeshCore Repeater CLI"
   #include <helpers/nrf52/EthernetCLI.h>

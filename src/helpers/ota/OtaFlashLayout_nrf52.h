@@ -37,6 +37,17 @@ static const uint32_t MOTA_NRF52_JOURNAL    = MOTA_NRF52_FS_START - MOTA_NRF52_F
 static const uint32_t MOTA_NRF52_STAGE_TOP  = MOTA_NRF52_JOURNAL;   // a staged container ends at/below this
 static const uint8_t  GPREGRET_OTA_APPLY    = 0x6Au;        // distinct from DFU magics 0x57/0x4E/0xA8
 
+// High staging layout (bootloader MOTA_BL_FEAT_HIGH_STAGE). Repeater and sensor builds have no ExtraFS: their
+// ldscript gives the app flash up to InternalFS (0xED000) and 0xD4000..0xED000 is free. There the container
+// may end at the page below InternalFS, the journal is that page, and the apply is requested with
+// GPREGRET_OTA_APPLY_HIGH. Room for a staged delta: 0xEC000 - 0xBE000 = 188,416 B instead of 86,016 B.
+// Used only when the role says so, the link map agrees and the bootloader supports it (mota_nrf52_stage_top
+// in OtaBlInfo.h). Mirror of the bootloader's *_HIGH constants.
+static const uint32_t MOTA_NRF52_FS_START_HIGH  = 0x000ED000u;   // InternalFS start
+static const uint32_t MOTA_NRF52_JOURNAL_HIGH   = MOTA_NRF52_FS_START_HIGH - MOTA_NRF52_FLASH_PAGE;   // 0xEC000
+static const uint32_t MOTA_NRF52_STAGE_TOP_HIGH = MOTA_NRF52_JOURNAL_HIGH;
+static const uint8_t  GPREGRET_OTA_APPLY_HIGH   = 0x6Bu;
+
 // In-place patches are built with --inplace-memory = this (the apply workspace, from APP_BASE up).
 // It must hold the new image (~520 KB) yet leave the staged mota room below FS_START: workspace ends
 // at APP_BASE+this = 0xBE000, leaving 0xBE000..0xD4000 (~88 KB) for the staged delta. The bootloader
@@ -76,6 +87,27 @@ static_assert(MOTA_NRF52_APP_BASE + MOTA_NRF52_INPLACE_MEMORY <= MOTA_NRF52_STAG
 static_assert(MOTA_NRF52_STAGE_TOP + MOTA_NRF52_FLASH_PAGE == MOTA_NRF52_FS_START,
               "the journal is exactly the one page between the staging ceiling and the filesystem");
 
+// True when this build may use the high staging layout: its role keeps 0xD4000..0xED000 free (no ExtraFS),
+// its link map really gives the app flash up to InternalFS (`flash_end` = the ldscript's FLASH end, 0xD4000
+// with an *_extrafs ldscript) and the bootloader announces MOTA_BL_FEAT_HIGH_STAGE (`bl_high`). Pure, tested.
+inline bool mota_nrf52_high_stage_ok(bool role_keeps_free, uint32_t flash_end, bool bl_high) {
+  return role_keeps_free && flash_end >= MOTA_NRF52_FS_START_HIGH && bl_high;
+}
+
+// The apply workspace a detools in-place patch was built for (its --inplace-memory): the header is
+// [type<<4 | compression] then memory_size as a detools size varint (6 value bits, then 7 per byte, bit 7 =
+// more). The bootloader writes [app base, app base + this) and refuses a container staged below that end.
+// Returns 0 if the header is not readable.
+inline uint32_t mota_inplace_memory_size(const uint8_t* patch, uint32_t len) {
+  if (len < 2) return 0;
+  uint32_t i = 1, v = patch[1] & 0x3fu, sh = 6;
+  while (patch[i] & 0x80u) {
+    if (++i >= len || sh > 27) return 0;
+    v |= (uint32_t)(patch[i] & 0x7fu) << sh; sh += 7;
+  }
+  return v;
+}
+
 // Plan where to stage a received `.mota` of `total_size` bytes. It is placed bottom-aligned so its
 // 5-byte trailer ends exactly at FS_START (the bootloader scans downward from there), and it must sit
 // ENTIRELY within [app_end, FS_START): above the running image (`app_end` = APP_BASE + its EndF image_len)
@@ -83,12 +115,16 @@ static_assert(MOTA_NRF52_STAGE_TOP + MOTA_NRF52_FLASH_PAGE == MOTA_NRF52_FS_STAR
 // Returns false (and leaves out_start untouched) if it does not fit. This is the SINGLE place the FS
 // ceiling + app-collision bounds are enforced; begin()/reopen() both go through it. Pure — no flash I/O —
 // so it is unit-tested natively in test/test_ota/test_ota_flashplan.cpp.
+// `stage_top` is MOTA_NRF52_STAGE_TOP, or MOTA_NRF52_STAGE_TOP_HIGH where the high layout is in use.
 inline bool mota_nrf52_stage_plan(uint32_t total_size, uint32_t app_end, uint32_t& out_start,
-                                  uint32_t app_base = MOTA_NRF52_APP_BASE) {
+                                  uint32_t app_base = MOTA_NRF52_APP_BASE,
+                                  uint32_t stage_top = MOTA_NRF52_STAGE_TOP) {
   if (app_base == 0 || app_end < app_base) return false;        // running image extent unknown: fail closed
-  const uint32_t capacity = MOTA_NRF52_STAGE_TOP - app_base;
+  if (stage_top != MOTA_NRF52_STAGE_TOP && stage_top != MOTA_NRF52_STAGE_TOP_HIGH) return false;
+  if (app_base >= stage_top) return false;
+  const uint32_t capacity = stage_top - app_base;
   if (total_size < 13 || total_size > capacity) return false;   // 13 = header(8)+trailer(5); must fit below the journal
-  uint32_t start = (MOTA_NRF52_STAGE_TOP - total_size) & ~(MOTA_NRF52_FLASH_PAGE - 1);  // bottom-align down
+  uint32_t start = (stage_top - total_size) & ~(MOTA_NRF52_FLASH_PAGE - 1);  // bottom-align down
   if (start < app_end) return false;                            // would overlap the running image
   out_start = start;
   return true;

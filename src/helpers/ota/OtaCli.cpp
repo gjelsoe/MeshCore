@@ -195,9 +195,11 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
 #if defined(NRF52_PLATFORM)
     // nRF52 applies via the bootloader — show (cached) whether it can, so `ota get`/`install` won't surprise.
     // blrc = the bootloader's last in-place-apply code (diagnostic; 0xB8=success, see ota_delta.c).
-    if (n < 146) n += snprintf(reply + n, 160 - n, " | bl:%s blrc:%02X",
+    // +high = this node stages in the high layout (repeater/sensor + a bootloader with MOTA_BL_FEAT_HIGH_STAGE)
+    if (n < 141) n += snprintf(reply + n, 160 - n, " | bl:%s%s blrc:%02X",
                                !c.bootloaderCaps().present ? "NONE"
                                : (c.bootloaderCaps().features & MOTA_BL_FEAT_JOURNAL) ? "apply+resume" : "apply",
+                               mota_nrf52_stage_top() == MOTA_NRF52_STAGE_TOP_HIGH ? "+high" : "",
                                ota_bootloader_last_rc());
 #endif
     if (c.manager.oneshot_active() && n < 140) {     // a targeted update (`ota update` / nudge) is pending
@@ -403,8 +405,12 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
 #if defined(NRF52_PLATFORM)
     // nRF52 applies via the bootloader, so surface whether THIS device's bootloader can (delta install gate)
     const OtaBlCaps& bl = c.bootloaderCaps();   // cached (flash scanned once)
-    if (bl.present) snprintf(reply + n, 160 - n, " | bootloader: apply OK (abi=%u codecs=0x%x%s)", bl.apply_abi, bl.codec_mask,
-                             (bl.features & MOTA_BL_FEAT_JOURNAL) ? ", power-safe" : ", NOT power-safe");
+    // max delta = room between the apply workspace end and the staging ceiling (low 86016 B, high 188416 B)
+    const uint32_t top = mota_nrf52_stage_top(), ws = mota_nrf52_app_base() + MOTA_NRF52_INPLACE_MEMORY;
+    if (bl.present) snprintf(reply + n, 160 - n, " | bootloader: apply OK (abi=%u codecs=0x%x%s) max delta %uB",
+                             bl.apply_abi, bl.codec_mask,
+                             (bl.features & MOTA_BL_FEAT_JOURNAL) ? ", power-safe" : ", NOT power-safe",
+                             (unsigned)(top > ws ? top - ws : 0));
     else            snprintf(reply + n, 160 - n, " | bootloader: NO mota-apply support (delta install will refuse)");
 #endif
 

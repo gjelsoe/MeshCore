@@ -32,7 +32,10 @@
   const NRF52_INPLACE_MEMORY = 0x98000, NRF52_SEGMENT = 4096;
   // Bootloader STAGE_TOP (0xD3000) - APP_BASE (0x26000) - in-place window: the largest in-place .mota that
   // still stages below the apply journal (motatool format.rs NRF52_MAX_INPLACE_MOTA).
-  const NRF52_MAX_INPLACE_MOTA = (0xD3000 - 0x26000) - NRF52_INPLACE_MEMORY;
+  const NRF52_MAX_INPLACE_MOTA = (0xD3000 - 0x26000) - NRF52_INPLACE_MEMORY;              // 86,016 B
+  // High staging (repeater/sensor builds + a bootloader with high staging; `ota` shows bl:...+high): the
+  // container may end below 0xEC000 (the page under InternalFS) instead of 0xD3000.
+  const NRF52_MAX_INPLACE_MOTA_HIGH = (0xEC000 - 0x26000) - NRF52_INPLACE_MEMORY;        // 188,416 B
 
   const SEEDER = { REQ0: 0x4d, REQ1: 0x53, RSP0: 0x6d, RSP1: 0x73, OP_COUNT: 1, OP_DESCRIBE: 2, OP_READ: 3,
     OP_STAT: 4, OP_BEGIN: 5, OP_WRITE: 6, OP_SREAD: 7, OP_FIN: 8, OK: 0, ERR: 1, DESC_WIRE: 38, WRITE_MAX: 512 };
@@ -609,7 +612,7 @@
   const dataPackets = (payloadSize) => Math.ceil(payloadSize / BLOCK_SIZE) * Math.ceil(BLOCK_SIZE / 171);
 
   const api = {
-    init, CODEC, SEEDER, FORMAT_VER, HASH_LEN, MFL, NUDGE_PREFIX, NRF52_INPLACE_MEMORY, NRF52_MAX_INPLACE_MOTA,
+    init, CODEC, SEEDER, FORMAT_VER, HASH_LEN, MFL, NUDGE_PREFIX, NRF52_INPLACE_MEMORY, NRF52_MAX_INPLACE_MOTA, NRF52_MAX_INPLACE_MOTA_HIGH,
     toHex, fromHex, parseIntelHex, parseUf2, parseDfuZip, unzipEntry, cutAtEndF, parseEndF, versionStr, encodeSequential, encodeInPlace, lzmaWrap, leafHashes, merkleRoot,
     parseSeed, publicKey, buildMota, parseMota, verifyMota, suggestedName, SeederCore, encodeResponse, WireParser,
     parseTargets, Nudger, Handover, CheckedCommand, dataPackets, sha256,

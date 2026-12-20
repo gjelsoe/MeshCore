@@ -8,6 +8,7 @@
   #include "esp_partition.h"
 #elif defined(NRF52_PLATFORM)
   #include "OtaFlashLayout_nrf52.h"
+  #include "OtaBlInfo.h"          // mota_nrf52_stage_top()
 #endif
 
 #if defined(ESP32_PLATFORM) || defined(NRF52_PLATFORM)
@@ -224,7 +225,7 @@ bool ota_open_tail(OtaContext& c) {
 static bool tail_read(void*, uint32_t off, uint8_t* buf, uint32_t len) {
   const uint32_t base = mota_nrf52_app_base();
   if (!base) return false;
-  const uint32_t slot = MOTA_NRF52_STAGE_TOP - base;
+  const uint32_t slot = mota_nrf52_stage_top() - base;
   if ((uint64_t)off + len > slot) return false;
   memcpy(buf, (const uint8_t*)(uintptr_t)(base + off), len);
   return true;
@@ -244,7 +245,7 @@ bool ota_open_tail(OtaContext& c) {
   if (c.manager.fetchState() != OtaManager::IDLE) { c.tail_why = "staging area in use"; return false; }
   const uint32_t base = mota_nrf52_app_base();
   if (!base) { c.tail_why = "app base unknown"; return false; }
-  if (!c.tail_src.open(tail_read, nullptr, MOTA_NRF52_STAGE_TOP - base, fi.image_len, &c.tail_why,
+  if (!c.tail_src.open(tail_read, nullptr, mota_nrf52_stage_top() - base, fi.image_len, &c.tail_why,
                        MOTA_NRF52_FLASH_PAGE, /*allow_inplace*/ true)) return false;
   c.fetch_store.set_on_reuse(tail_close, &c);
   c.manager.set_static_source(&c.tail_src);

@@ -29,6 +29,8 @@ struct OtaBlCaps {
 };
 // Power-safe apply: the bootloader journals progress (MOTA_NRF52_JOURNAL) and resumes an interrupted apply.
 static const uint8_t MOTA_BL_FEAT_JOURNAL = 0x01;
+// High staging: the bootloader accepts GPREGRET_OTA_APPLY_HIGH (container below 0xEC000, journal at 0xEC000).
+static const uint8_t MOTA_BL_FEAT_HIGH_STAGE = 0x02;
 
 // Scan the bootloader flash region for the marker. Returns {present=false} if not found / non-nRF52.
 inline OtaBlCaps ota_bootloader_caps() {
@@ -47,6 +49,27 @@ inline OtaBlCaps ota_bootloader_caps() {
 #endif
   return c;
 }
+
+#if defined(NRF52_PLATFORM)
+// Set by the role (repeater/sensor main.cpp) when this firmware keeps 0xD4000..0xED000 free, i.e. creates no
+// ExtraFS there. Weak default (OtaApply.cpp): false, so every other build keeps the low layout.
+bool mota_nrf52_role_keeps_extrafs_free();
+extern "C" uint32_t __flash_arduino_end[];   // nrf52_common.ld: ORIGIN(FLASH) + LENGTH(FLASH) of this build
+
+// Where this device stages a `.mota` (its container ends at/below this): MOTA_NRF52_STAGE_TOP, or
+// MOTA_NRF52_STAGE_TOP_HIGH on a repeater/sensor build whose bootloader supports it. Decided once per boot,
+// so the store, the prev-delta source and the apply request always agree.
+inline uint32_t mota_nrf52_stage_top() {
+  static uint32_t top = 0;
+  if (!top) {
+    const OtaBlCaps bl = ota_bootloader_caps();
+    top = mota_nrf52_high_stage_ok(mota_nrf52_role_keeps_extrafs_free(), (uint32_t)(uintptr_t)__flash_arduino_end,
+                                   bl.present && (bl.features & MOTA_BL_FEAT_HIGH_STAGE))
+            ? MOTA_NRF52_STAGE_TOP_HIGH : MOTA_NRF52_STAGE_TOP;
+  }
+  return top;
+}
+#endif // NRF52_PLATFORM
 
 // True if this device's bootloader can apply a .mota of the given format_ver + codec_id.
 inline bool ota_bootloader_can_apply(uint8_t format_ver, uint8_t codec_id) {

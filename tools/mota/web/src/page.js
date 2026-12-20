@@ -169,7 +169,8 @@
     if (!m.full) warn.push(`This delta installs only on a node whose \`ota\` shows "this fw ${C.toHex(m.baseHash.subarray(0, 4))}". A node running other firmware cannot install it.`);
     if (!m.signed) warn.push('Not signed: a node only acts on an update request for a package signed by a key it trusts. Add your signing key and build again.');
     if (m.codec === C.CODEC.SEQUENTIAL_LZMA) warn.push('LZMA-compressed: only nodes running firmware with LZMA support fetch it (older OTA firmware ignores it). For older nodes choose Compression: Off.');
-    if (m.codec === C.CODEC.INPLACE && size > C.NRF52_MAX_INPLACE_MOTA) warn.push(`Larger than the nRF52 staging area (${C.NRF52_MAX_INPLACE_MOTA.toLocaleString()} B): the node cannot store it.`);
+    if (m.codec === C.CODEC.INPLACE && size > C.NRF52_MAX_INPLACE_MOTA_HIGH) warn.push(`Larger than the nRF52 staging area (${C.NRF52_MAX_INPLACE_MOTA_HIGH.toLocaleString()} B even on a repeater or sensor): no node can install it. Update in two steps via a version in between, or by USB/BLE.`);
+    else if (m.codec === C.CODEC.INPLACE && size > C.NRF52_MAX_INPLACE_MOTA) warn.push(`Larger than the normal nRF52 staging area (${C.NRF52_MAX_INPLACE_MOTA.toLocaleString()} B): only a repeater or sensor node whose bootloader supports high staging can install it (\`ota\` shows "bl:apply+resume+high", up to ${C.NRF52_MAX_INPLACE_MOTA_HIGH.toLocaleString()} B). A companion cannot.`);
     if (m.codec === C.CODEC.FULL && m.hwId && /RAK|nRF|T114|T096|T1000|XIAO/i.test(m.hwId)) warn.push('A full nRF52 image is large; a delta against the installed firmware is usually far smaller.');
     msg($('buildmsg'), warn.length ? warn.join(' ') : `Built and self-checked in ${secs.toFixed(1)} s.`, warn.length ? 'warn' : 'ok');
     $('signerhint').textContent = m.signed ? C.toHex(m.signer) : '<your signing public key>';
