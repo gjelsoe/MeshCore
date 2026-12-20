@@ -30,6 +30,17 @@ bool Identity::verify(const uint8_t* sig, const uint8_t* message, int msg_len) c
   // 4KB loop task stack from the advert receive path); the hardware path
   // needs much less, around 600-700bytes. The CC310 workspace is static, faster,
   // should save power at scale as well.
+  // The CC310 reads by DMA from RAM only: a signature or message in flash (an OTA manifest is verified where it
+  // is staged, memory-mapped; ~165 B) is copied to RAM first. A longer message in flash is refused: no caller
+  // has one, and the software Ed25519 as a fallback costs ~43 KB of flash at the core's -Ofast.
+  const uintptr_t sa = (uintptr_t)sig, ma = (uintptr_t)message;
+  static uint8_t sig_ram[CRYS_ECEDW_SIGNATURE_BYTES];   // static: this runs on the advert receive path (stack)
+  if (sa < 0x20000000u || sa + sizeof(sig_ram) > 0x20040000u) { memcpy(sig_ram, sig, sizeof(sig_ram)); sig = sig_ram; }
+  static uint8_t msg_ram[256];
+  if (ma < 0x20000000u || ma + (size_t)msg_len > 0x20040000u) {
+    if ((size_t)msg_len > sizeof(msg_ram)) return false;
+    memcpy(msg_ram, message, (size_t)msg_len); message = msg_ram;
+  }
   static CRYS_ECEDW_TempBuff_t cc310_tmp;
   CRYSError_t rc = CRYS_ECEDW_Verify((uint8_t*)sig, CRYS_ECEDW_SIGNATURE_BYTES,
                                      (uint8_t*)pub_key, CRYS_ECEDW_MOD_SIZE_IN_BYTES,

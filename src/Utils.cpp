@@ -21,10 +21,38 @@ uint32_t RNG::nextInt(uint32_t _min, uint32_t _max) {
   return (num % (_max - _min)) + _min;
 }
 
+#ifdef USE_CC310_HW_CRYPTO
+// The CC310 reads its input by DMA, which reaches RAM only (not flash) and at most 64 KB per transfer. Data in
+// flash (e.g. the OTA code hashing the running firmware or a staged update, which are memory-mapped) or a
+// large buffer is therefore fed through a small RAM buffer. The chunk is a multiple of the 64-byte SHA-256
+// block, so only the last update can be partial.
+static bool cc310_dma_ok(const uint8_t* p, size_t n) {
+  const uintptr_t a = (uintptr_t)p;
+  return a >= 0x20000000u && a + n <= 0x20040000u && n <= 0xFFFFu;   // nRF52840 RAM, one DMA transfer
+}
+static void cc310_hash_update(CRYS_HASHUserContext_t* ctx, const uint8_t* p, size_t n) {
+  if (cc310_dma_ok(p, n)) { CRYS_HASH_Update(ctx, (uint8_t*)p, n); return; }
+  uint8_t buf[256];
+  while (n) {
+    size_t k = n < sizeof(buf) ? n : sizeof(buf);
+    memcpy(buf, p, k);
+    CRYS_HASH_Update(ctx, buf, k);
+    p += k; n -= k;
+  }
+}
+#endif
+
 void Utils::sha256(uint8_t *hash, size_t hash_len, const uint8_t* msg, int msg_len) {
 #ifdef USE_CC310_HW_CRYPTO
   static CRYS_HASH_Result_t result;
-  CRYS_HASH(CRYS_HASH_SHA256_mode, (uint8_t*)msg, (size_t)msg_len, result);
+  if (cc310_dma_ok(msg, (size_t)msg_len)) {
+    CRYS_HASH(CRYS_HASH_SHA256_mode, (uint8_t*)msg, (size_t)msg_len, result);
+  } else {
+    static CRYS_HASHUserContext_t ctx;
+    CRYS_HASH_Init(&ctx, CRYS_HASH_SHA256_mode);
+    cc310_hash_update(&ctx, msg, (size_t)msg_len);
+    CRYS_HASH_Finish(&ctx, result);
+  }
   memcpy(hash, result, hash_len);
 #else
   SHA256 sha;
@@ -38,8 +66,8 @@ void Utils::sha256(uint8_t *hash, size_t hash_len, const uint8_t* frag1, int fra
   static CRYS_HASHUserContext_t ctx;
   static CRYS_HASH_Result_t result;
   CRYS_HASH_Init(&ctx, CRYS_HASH_SHA256_mode);
-  CRYS_HASH_Update(&ctx, (uint8_t*)frag1, (size_t)frag1_len);
-  CRYS_HASH_Update(&ctx, (uint8_t*)frag2, (size_t)frag2_len);
+  cc310_hash_update(&ctx, frag1, (size_t)frag1_len);
+  cc310_hash_update(&ctx, frag2, (size_t)frag2_len);
   CRYS_HASH_Finish(&ctx, result);
   memcpy(hash, result, hash_len);
 #else
