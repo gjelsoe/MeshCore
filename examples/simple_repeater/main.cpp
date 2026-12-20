@@ -53,6 +53,14 @@ void setup() {
 
   board.begin();
 
+#ifdef TEST_PAD_KB
+  {  // test build padding (TestPad.cpp): reference it so the linker keeps it
+    extern uint8_t test_pad_peek(uint32_t i);
+    volatile uint8_t keep = test_pad_peek(millis()); (void)keep;
+    Serial.printf("TEST build: %u KB padding\n", (unsigned)TEST_PAD_KB);
+  }
+#endif
+
 #ifdef HAS_EXTERNAL_WATCHDOG
   external_watchdog.begin();
 #endif
