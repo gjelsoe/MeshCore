@@ -83,6 +83,11 @@ bool mota_check_payload_hash(const MotaManifest& m) {
 bool mota_check_image_hash_full(const MotaManifest& m) {
   if (!m.is_full() || !m.payload || !m.image_hash) return false;
   uint8_t h[32];
+  if (m.codec_id == CODEC_BOOTLOADER) {        // the image follows the pad (OtaFormat.h)
+    if (m.image_size != MOTA_BL_IMAGE_SIZE || m.payload_size != MOTA_BL_IMAGE_PAD + MOTA_BL_IMAGE_SIZE) return false;
+    mh32(h, m.payload + MOTA_BL_IMAGE_PAD, MOTA_BL_IMAGE_SIZE);
+    return memcmp(h, m.image_hash, 32) == 0;
+  }
   mh32(h, m.payload, m.payload_size);
   return memcmp(h, m.image_hash, 32) == 0;
 }

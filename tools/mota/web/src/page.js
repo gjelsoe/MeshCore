@@ -123,9 +123,18 @@
   $('build').addEventListener('click', async () => {
     building = true; refresh(); const t0 = performance.now();
     try {
-      const fw = await readFirmware($('fw').files[0]);
+      const fwFile = $('fw').files[0];
+      // a bootloader .hex / update .uf2 (data in 0xF4000..0xFE000) becomes a bootloader image package (codec 5)
+      const blRegion = /\.(hex|uf2)$/i.test(fwFile.name)
+        ? C.bootloaderRegion(new Uint8Array(await fwFile.arrayBuffer()), fwFile.name) : null;
+      const fw = blRegion ? {} : await readFirmware(fwFile);
       let bytes;
-      if (fw.mota) {
+      if (blRegion) {
+        if ($('base').files[0]) throw new Error('a bootloader is always sent whole: leave "Firmware installed on the node" empty');
+        ({ bytes } = await C.buildBootloaderMota({ region: blRegion, seed }));
+        const p = await C.verifyMota(bytes);
+        if (p.length) throw new Error('self-check failed: ' + p.join('; '));
+      } else if (fw.mota) {
         bytes = fw.mota;
         const p = await C.verifyMota(bytes);
         if (p.length) throw new Error('.mota does not verify: ' + p.join('; '));
@@ -151,11 +160,13 @@
     building = false; refresh();
   });
   function showSummary(m, size, secs) {
-    const kind = m.codec === C.CODEC.FULL ? 'Full image' : m.codec === C.CODEC.SEQUENTIAL ? 'Delta, sequential (ESP32)'
+    const kind = m.codec === C.CODEC.BOOTLOADER ? 'Bootloader (nRF52)' : m.codec === C.CODEC.FULL ? 'Full image' : m.codec === C.CODEC.SEQUENTIAL ? 'Delta, sequential (ESP32)'
       : m.codec === C.CODEC.SEQUENTIAL_LZMA ? 'Delta, sequential + LZMA (ESP32)'
       : m.codec === C.CODEC.INPLACE_LZMA ? 'Delta, in-place + LZMA (nRF52)' : 'Delta, in-place (nRF52)';
     const rows = [
-      ['Update', `${kind}, v${C.versionStr(m.fwVersion)} for ${m.hwId || '?'}`],
+      m.codec === C.CODEC.BOOTLOADER
+        ? ['Update', `${kind} ${m.bl ? C.blVersionStr(m.bl.version) : '?'} for board ${m.bl ? m.bl.board : '?'}${m.bl ? ', ' + C.sdStr(m.bl.sd) : ''}`]
+        : ['Update', `${kind}, v${C.versionStr(m.fwVersion)} for ${m.hwId || '?'}`],
       ['Target id', '0x' + m.targetId.toString(16).toUpperCase().padStart(8, '0')],
       ['Size', `${size.toLocaleString()} B (${m.blockCount} blocks, ≈${C.dataPackets(m.payloadSize).toLocaleString()} data packets)`],
       ['Update id (mid)', C.toHex(m.mid)],
@@ -170,10 +181,11 @@
     if (!m.full) warn.push(`This delta installs only on a node whose \`ota\` shows "this fw ${C.toHex(m.baseHash.subarray(0, 4))}". A node running other firmware cannot install it.`);
     if (!m.signed) warn.push('Not signed: a node only acts on an update request for a package signed by a key it trusts. Add your signing key and build again.');
     if (m.codec === C.CODEC.SEQUENTIAL_LZMA) warn.push('LZMA-compressed: only nodes running firmware with LZMA support fetch it (older OTA firmware ignores it). For older nodes choose Compression: Off.');
-    if (m.codec === C.CODEC.INPLACE_LZMA) warn.push('LZMA-compressed: only nRF52 nodes whose bootloader can unpack it fetch it (`ota self` lists codecs=0x14). Others ignore it: for them choose Compression: Off.');
+    if (m.codec === C.CODEC.INPLACE_LZMA) warn.push('LZMA-compressed: only nRF52 nodes whose bootloader can unpack it fetch it (`ota self` lists codecs=0x14 or 0x34). Others ignore it: for them choose Compression: Off.');
     const ip = m.codec === C.CODEC.INPLACE || m.codec === C.CODEC.INPLACE_LZMA;
     if (ip && size > C.NRF52_MAX_INPLACE_MOTA_HIGH) warn.push(`Larger than the nRF52 staging area (${C.NRF52_MAX_INPLACE_MOTA_HIGH.toLocaleString()} B even on a repeater or sensor): no node can install it. Update in two steps via a version in between, or by USB/BLE.`);
     else if (ip && size > C.NRF52_MAX_INPLACE_MOTA) warn.push(`Larger than the normal nRF52 staging area (${C.NRF52_MAX_INPLACE_MOTA.toLocaleString()} B): only a repeater or sensor node whose bootloader supports high staging can install it (\`ota\` shows "bl:apply+resume+high", up to ${C.NRF52_MAX_INPLACE_MOTA_HIGH.toLocaleString()} B). A companion cannot.`);
+    if (m.codec === C.CODEC.BOOTLOADER) warn.push(`Bootloader update: only a repeater or sensor whose bootloader can install it fetches it (\`ota self\` shows "bootloader <version> ${m.bl ? m.bl.board : '<board>'}" and codecs=0x34), and it is never installed automatically. The update request only downloads it; then run \`ota install\` on the node (local or remote admin). Test it on one node you can reach by USB first.`);
     if (m.codec === C.CODEC.FULL && m.hwId && /RAK|nRF|T114|T096|T1000|XIAO/i.test(m.hwId)) warn.push('A full nRF52 image is large; a delta against the installed firmware is usually far smaller.');
     msg($('buildmsg'), warn.length ? warn.join(' ') : `Built and self-checked in ${secs.toFixed(1)} s.`, warn.length ? 'warn' : 'ok');
     $('signerhint').textContent = m.signed ? C.toHex(m.signer) : '<your signing public key>';

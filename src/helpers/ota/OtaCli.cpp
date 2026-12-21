@@ -5,6 +5,7 @@
 #include "OtaVerify.h"
 #include "OtaSelf.h"
 #include "OtaTargets.h"   // ota_target_env_name(): human-readable name for a target_id (no string on the wire)
+#include "OtaBlImage.h"   // ota_bl_target_id(): the target of a bootloader image for this board
 #if defined(NRF52_PLATFORM)
   #include "OtaBlInfo.h"  // ota_bootloader_caps(): can this device's bootloader apply a .mota?
 #endif
@@ -52,7 +53,9 @@ static char fstate_char(OtaManager::FetchState s) {
 }
 
 // For users, the only distinction that matters is full image vs. delta (which delta codec is internal).
-static const char* codec_kind(uint8_t c) { return c == CODEC_FULL ? "full" : "delta"; }
+static const char* codec_kind(uint8_t c) {
+  return c == CODEC_FULL ? "full" : c == CODEC_BOOTLOADER ? "bootloader" : "delta";
+}
 
 // A plain-language word for the fetch state (shown in `ota status`).
 static const char* state_word(OtaManager::FetchState s) {
@@ -300,6 +303,8 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
       const char* fit;
       const char* env = ota_target_env_name(h->target_id);
       if (myt && h->target_id == myt) fit = "yours";
+      else if (h->codec == CODEC_BOOTLOADER && c.bootloaderCaps().board[0]
+               && h->target_id == ota_bl_target_id(c.bootloaderCaps().board)) fit = "your board";
       else if (env)                   fit = env;
       else if (h->target_id == 0)     fit = "?";
       else { snprintf(hwbuf, sizeof hwbuf, "hw %08X", (unsigned)h->target_id); fit = hwbuf; }
@@ -407,8 +412,11 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     const OtaBlCaps& bl = c.bootloaderCaps();   // cached (flash scanned once)
     // max delta = room between the apply workspace end and the staging ceiling (low 86016 B, high 188416 B)
     const uint32_t top = mota_nrf52_stage_top(), ws = mota_nrf52_app_base() + MOTA_NRF52_INPLACE_MEMORY;
-    if (bl.present) snprintf(reply + n, 160 - n, " | bootloader: apply OK (abi=%u codecs=0x%x%s) max delta %uB",
-                             bl.apply_abi, bl.codec_mask,
+    if (bl.present && bl.board[0])   // a marker with version + board (bootloaders that install bootloader images)
+      n += snprintf(reply + n, 160 - n, " | bootloader %u.%u.%u %s", (unsigned)(bl.bl_version >> 16) & 0xFF,
+                    (unsigned)(bl.bl_version >> 8) & 0xFF, (unsigned)bl.bl_version & 0xFF, bl.board);
+    if (bl.present) snprintf(reply + n, 160 - n, "%s: apply OK (abi=%u codecs=0x%x%s) max delta %uB",
+                             bl.board[0] ? "" : " | bootloader", bl.apply_abi, bl.codec_mask,
                              (bl.features & MOTA_BL_FEAT_JOURNAL) ? ", power-safe" : ", NOT power-safe",
                              (unsigned)(top > ws ? top - ws : 0));
     else            snprintf(reply + n, 160 - n, " | bootloader: NO mota-apply support (delta install will refuse)");

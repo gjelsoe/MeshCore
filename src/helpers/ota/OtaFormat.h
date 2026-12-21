@@ -66,6 +66,14 @@ static const uint8_t  CODEC_DETOOLS_SEQUENTIAL_LZMA = 3;
 // small decoder fixed to these settings (ota_lzma.h); the app decodes it once before approving
 // (OtaInplaceLzma.h). Only fetched by nodes whose bootloader lists codec 4 in its codec mask.
 static const uint8_t  CODEC_DETOOLS_INPLACE_LZMA = 4;
+// A new BOOTLOADER for an nRF52 (full image, never a delta): the payload is MOTA_BL_IMAGE_PAD zero bytes and
+// then the whole bootloader region (MOTA_BL_IMAGE_SIZE bytes from 0xF4000). The pad puts the image on a word
+// boundary in the staged container, so the OTAFIX bootloader lets the MBR copy it from there. image_hash is
+// over the image (without the pad). Target id: ota_bl_target_id(board name), see OtaBlImage.h. Only fetched by
+// nodes whose bootloader lists codec 5, and only installed on an explicit `ota install` / `ota update`.
+static const uint8_t  CODEC_BOOTLOADER = 5;
+static const uint32_t MOTA_BL_IMAGE_PAD  = 3;
+static const uint32_t MOTA_BL_IMAGE_SIZE = 0xFE000 - 0xF4000;   // 40 KB: the nRF52840 bootloader region
 
 // ---- firmware version ------------------------------------------------------
 // The comparable uint32 carried in the manifest + EndF identity: MAJOR<<24 | MINOR<<16 | PATCH<<8 | PRE.

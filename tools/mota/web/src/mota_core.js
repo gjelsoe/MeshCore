@@ -26,7 +26,10 @@
   const HASH_ALGO_SHA256 = 0x12, FLAG_FULL = 0x01, FLAG_SIGNED = 0x02;
   // INPLACE_LZMA: the nRF52 in-place patch wrapped in "LZMA alone" (same fixed settings as SEQUENTIAL_LZMA); the
   // bootloader decodes it while applying. Needs a bootloader with codec 4 in its codec mask.
-  const CODEC = { FULL: 0, SEQUENTIAL: 1, INPLACE: 2, SEQUENTIAL_LZMA: 3, INPLACE_LZMA: 4 };
+  // BOOTLOADER: a new nRF52 bootloader (full image): 3 zero bytes, then the whole region 0xF4000..0xFE000. Needs
+  // a bootloader with codec 5 in its codec mask (it names its board in its marker), repeater/sensor firmware.
+  const CODEC = { FULL: 0, SEQUENTIAL: 1, INPLACE: 2, SEQUENTIAL_LZMA: 3, INPLACE_LZMA: 4, BOOTLOADER: 5 };
+  const BL_START = 0xF4000, BL_SIZE = 0xFE000 - 0xF4000, BL_PAD = 3;
   const OFF = { FORMAT_VER: 0, FLAGS: 1, HASH_ALGO: 2, TARGET_ID: 3, FW_VERSION: 7, IMAGE_SIZE: 11,
     PAYLOAD_SIZE: 15, BLOCK_SIZE_LOG2: 19, MERKLE_ROOT: 20, IMAGE_HASH: 28, PAYLOAD_HASH: 60, CODEC_ID: 92,
     HW_ID: 93, BASE_HASH: 125, SIGNER: 133, SIGNATURE: 165, APPROVAL: 229 };
@@ -67,8 +70,10 @@
 
   // ---- firmware input -------------------------------------------------------------------------------------
   /** Intel HEX -> flat image over [min, max) with gaps 0xFF (motatool input.rs). */
-  function parseIntelHex(text) {
-    let base = 0, lo = Infinity, hi = 0, eof = false; const segs = [];
+  function parseIntelHex(text) { return flatten(hexSegments(text)); }
+  /** [[address, bytes], ...] of an Intel HEX file. */
+  function hexSegments(text) {
+    let base = 0, eof = false; const segs = [];
     for (const raw of text.split(/\r?\n/)) {
       const line = raw.trim();
       if (!line) continue;
@@ -79,13 +84,18 @@
       let sum = 0; for (const v of rec) sum = (sum + v) & 255;
       if (sum !== 0) throw new Error('Intel HEX checksum error');
       const data = rec.subarray(4, 4 + n);
-      if (type === 0) { const a = base + addr; lo = Math.min(lo, a); hi = Math.max(hi, a + n); segs.push([a, data]); }
+      if (type === 0) segs.push([base + addr, data]);
       else if (type === 1) { eof = true; break; }
       else if (type === 2) base = ((data[0] << 8) | data[1]) << 4;
       else if (type === 4) base = (((data[0] << 8) | data[1]) << 16) >>> 0;
     }
     if (!segs.length) throw new Error('no data records in Intel HEX');
     if (!eof) throw new Error('Intel HEX missing EOF record');
+    return segs;
+  }
+  function flatten(segs) {
+    let lo = Infinity, hi = 0;
+    for (const [a, d] of segs) { lo = Math.min(lo, a); hi = Math.max(hi, a + d.length); }
     const out = new Uint8Array(hi - lo).fill(0xff);
     for (const [a, d] of segs) out.set(d, a - lo);
     return out;
@@ -100,7 +110,8 @@
     return img;
   }
   /** UF2 (what the nRF52 build drags onto the bootloader drive) -> flat app image from its lowest address. */
-  function parseUf2(buf) {
+  function parseUf2(buf) { return cutAtEndF(flatten(uf2Segments(buf))); }
+  function uf2Segments(buf) {
     const MAG0 = 0x0A324655, MAG1 = 0x9E5D5157, MAGE = 0x0AB16F30, FLAG_NOFLASH = 0x1;
     if (buf.length < 512 || buf.length % 512) throw new Error('not a UF2 file (size is not a multiple of 512)');
     const parts = []; let lo = Infinity, hi = 0;
@@ -110,12 +121,85 @@
       if (rdU32(b, 8) & FLAG_NOFLASH) continue;
       const addr = rdU32(b, 12), n = rdU32(b, 16);
       if (n > 476) throw new Error('UF2 block payload too large');
-      parts.push([addr, b.subarray(32, 32 + n)]); lo = Math.min(lo, addr); hi = Math.max(hi, addr + n);
+      parts.push([addr, b.subarray(32, 32 + n)]);
     }
     if (!parts.length) throw new Error('UF2 has no flash data');
-    const out = new Uint8Array(hi - lo).fill(0xff);
-    for (const [a, d] of parts) out.set(d, a - lo);
-    return cutAtEndF(out);
+    return parts;
+  }
+
+  // ---- bootloader images (codec 5) --------------------------------------------------------------------------
+  /** The OTAFIX capability marker in a bootloader region, or null. Mirror of ota_bl_info.h (OtaBlInfo.h). */
+  function blMarker(img) {
+    const M = [0x4d, 0x4f, 0x54, 0x41, 0x42, 0x4c, 0x44, 0x52];   // "MOTABLDR"
+    for (let i = 0; i + 16 <= img.length; i++) {
+      if (img[i] !== M[0] || !M.every((v, k) => img[i + k] === v)) continue;
+      const r = { abi: img[i + 8] | (img[i + 9] << 8), codecs: img[i + 10] | (img[i + 11] << 8), features: img[i + 12],
+        sd: 0, version: 0, board: '' };
+      if ((r.features & 0x04) && i + 48 <= img.length) {
+        r.sd = img[i + 16] | (img[i + 17] << 8); r.version = rdU32(img, i + 20);
+        const b = img.subarray(i + 24, i + 48), z = b.indexOf(0);
+        r.board = String.fromCharCode(...(z >= 0 ? b.subarray(0, z) : b));
+      } else r.features &= ~0x04;
+      return r;
+    }
+    return null;
+  }
+  const blVersionStr = (v) => `${(v >>> 16) & 255}.${(v >>> 8) & 255}.${v & 255}`;
+  const sdStr = (v) => `S140 ${v >> 8}.${(v >> 4) & 15}.${v & 15}`;
+  /**
+   * The bootloader region (40 KB, 0xFF where the file has nothing) from a bootloader .hex (with or without the
+   * SoftDevice) or update .uf2, or null if the file has no data there (an app build). `buf` = file bytes.
+   */
+  function bootloaderRegion(buf, name) {
+    let segs;
+    if (/\.hex$/i.test(name)) segs = hexSegments(new TextDecoder().decode(buf));
+    else if (/\.uf2$/i.test(name)) segs = uf2Segments(buf);
+    else return null;
+    const out = new Uint8Array(BL_SIZE).fill(0xff); let any = false;
+    for (const [a, d] of segs) {
+      const s0 = Math.max(a, BL_START), s1 = Math.min(a + d.length, BL_START + BL_SIZE);
+      if (s1 > s0) { out.set(d.subarray(s0 - a, s1 - a), s0 - BL_START); any = true; }
+    }
+    return any ? out : null;
+  }
+  /** Checks the node makes too (OtaBlImage.h): vector table, marker with board + SoftDevice, still OTA capable. */
+  function checkBootloader(img) {
+    const sp = rdU32(img, 0), rst = rdU32(img, 4);
+    if (sp <= 0x20000000 || sp > 0x20040000 || !(rst & 1) || (rst & ~1) < BL_START || (rst & ~1) >= BL_START + BL_SIZE)
+      throw new Error('not a bootloader image (no vector table at 0xF4000)');
+    const k = blMarker(img);
+    if (!k) throw new Error('this bootloader has no OTA marker (MOTABLDR): a node could never update again over OTA');
+    if (!(k.features & 0x04)) throw new Error('this bootloader does not name its board (older OTAFIX): it cannot be sent over OTA');
+    if (k.abi < FORMAT_VER || !(k.codecs & (1 << CODEC.INPLACE)) || !(k.features & 0x01))
+      throw new Error('this bootloader could not apply OTA updates (format 3 in-place deltas with a journal)');
+    return k;
+  }
+  /** Signed codec-5 .mota for a bootloader region. Target id = sha2-256:4("bl:" + board), as OtaBlImage.h. */
+  async function buildBootloaderMota({ region, seed }) {
+    if (!seed) throw new Error('a bootloader update must be signed: add your signing key');
+    if (region.length !== BL_SIZE) throw new Error('bootloader region must be 40 KB');
+    const k = checkBootloader(region);
+    const payload = concat([new Uint8Array(BL_PAD), region]);
+    const leaves = await leafHashes(payload);
+    const mf = new Uint8Array(MFL);
+    mf[OFF.FORMAT_VER] = FORMAT_VER;
+    mf[OFF.FLAGS] = FLAG_FULL | FLAG_SIGNED;
+    mf[OFF.HASH_ALGO] = HASH_ALGO_SHA256;
+    wrU32(mf, OFF.TARGET_ID, rdU32(await sha256(new TextEncoder().encode('bl:' + k.board)), 0));
+    wrU32(mf, OFF.FW_VERSION, (((k.version >>> 16) & 255) << 24 | ((k.version >>> 8) & 255) << 16 | (k.version & 255) << 8) >>> 0);
+    wrU32(mf, OFF.IMAGE_SIZE, BL_SIZE);
+    wrU32(mf, OFF.PAYLOAD_SIZE, payload.length);
+    mf[OFF.BLOCK_SIZE_LOG2] = 10;
+    mf.set(await merkleRoot(leaves), OFF.MERKLE_ROOT);
+    mf.set(await sha256(region), OFF.IMAGE_HASH);
+    mf.set(await sha256(payload), OFF.PAYLOAD_HASH);
+    mf[OFF.CODEC_ID] = CODEC.BOOTLOADER;            // hw_id stays empty; base_hash zero (full image)
+    mf.set(await publicKey(seed), OFF.SIGNER);
+    mf.set(new Uint8Array(await dep.ed.signAsync(mf.subarray(0, SIGNED_LEN), seed)), OFF.SIGNATURE);
+    mf.set([0xff, 0xff, 0xff, 0xff], OFF.APPROVAL);
+    const total = HEADER_LEN + MFL + leaves.length * HASH_LEN + payload.length + TRAILER.length;
+    const bytes = concat([MAGIC, u32le(total), mf, ...leaves, payload, TRAILER]);
+    return { bytes, manifest: parseMota(bytes), bl: k };
   }
   /** One entry of a ZIP file by name (stored or deflate; DecompressionStream('deflate-raw')). */
   async function unzipEntry(buf, name) {
@@ -314,6 +398,8 @@
       merkleRoot: mf.slice(OFF.MERKLE_ROOT, OFF.MERKLE_ROOT + HASH_LEN), mid: mf.slice(OFF.MERKLE_ROOT, OFF.MERKLE_ROOT + 4),
       baseHash: mf.slice(OFF.BASE_HASH, OFF.BASE_HASH + 8), signer: mf.slice(OFF.SIGNER, OFF.SIGNER + 32),
       leavesOff, payloadOff, total: bytes.length,
+      bl: mf[OFF.CODEC_ID] === CODEC.BOOTLOADER && payloadSize === BL_PAD + BL_SIZE
+        ? blMarker(bytes.subarray(payloadOff + BL_PAD, payloadOff + payloadSize)) : null,
     };
   }
 
@@ -336,6 +422,10 @@
 
   /** The motatool auto-name: `<hw>_<target8>_v<ver>_<full|seqdelta|ipdelta>_<mid8>.mota`. */
   function suggestedName(m) {
+    if (m.codec === CODEC.BOOTLOADER) {
+      const board = ((m.bl && m.bl.board) || 'nrf52').replace(/[^A-Za-z0-9_.-]/g, '_');
+      return `bootloader_${board}_v${m.bl ? blVersionStr(m.bl.version) : '?'}_${toHex(m.mid)}.mota`;
+    }
     const kind = m.codec === CODEC.FULL ? 'full' : m.codec === CODEC.SEQUENTIAL ? 'seqdelta'
       : m.codec === CODEC.SEQUENTIAL_LZMA ? 'seqlzdelta' : m.codec === CODEC.INPLACE_LZMA ? 'iplzdelta' : 'ipdelta';
     const hw = (m.hwId || 'fw').replace(/[^A-Za-z0-9_.-]/g, '_');
@@ -617,6 +707,7 @@
 
   const api = {
     init, CODEC, SEEDER, FORMAT_VER, HASH_LEN, MFL, NUDGE_PREFIX, NRF52_INPLACE_MEMORY, NRF52_MAX_INPLACE_MOTA, NRF52_MAX_INPLACE_MOTA_HIGH,
+    BL_START, BL_SIZE, BL_PAD, blMarker, blVersionStr, sdStr, bootloaderRegion, checkBootloader, buildBootloaderMota,
     toHex, fromHex, parseIntelHex, parseUf2, parseDfuZip, unzipEntry, cutAtEndF, parseEndF, versionStr, encodeSequential, encodeInPlace, lzmaWrap, leafHashes, merkleRoot,
     parseSeed, publicKey, buildMota, parseMota, verifyMota, suggestedName, SeederCore, encodeResponse, WireParser,
     parseTargets, Nudger, Handover, CheckedCommand, dataPackets, sha256,

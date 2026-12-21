@@ -210,6 +210,7 @@ cover `approval` or `leaves[]`:
 | 2 | detools **in-place** | bounded scratch; rewrites the app region in place → nRF52 single-slot. |
 | 3 | detools **sequential + LZMA** | codec 1's CRLE patch wrapped in an "LZMA alone" stream → ESP32 A/B. |
 | 4 | detools **in-place + LZMA** | codec 2's CRLE patch wrapped the same way → nRF52, bootloader with codec 4. |
+| 5 | **bootloader image** | full only: 3 zero bytes + the nRF52 bootloader region (40 KB) → repeater/sensor, bootloader with codec 5. |
 
 For deltas, `base_hash` = the base build's `EndF.body_hash` (sha2-256:8 of its BODY). A node applies a
 delta only if `base_hash` matches its own `EndF.body_hash`. After applying, the result MUST hash
@@ -237,13 +238,44 @@ settings (props 0x00, 4 KB dictionary, real size in the header). The OTAFIX boot
 applies, with a small decoder fixed to those settings (`ota_lzma.c`, ~1.2 KB of code, ~8.6 KB of RAM; the same
 file is `src/helpers/ota/lzma/ota_lzma.c` here): the payload is read straight from the staged container and
 detools pulls the decoded patch through it, also when an interrupted apply resumes (decoded again from the start).
-The bootloader announces it with bit 4 in `codec_mask` (`ota self`: `codecs=0x14`); only then does the node
+The bootloader announces it with bit 4 in `codec_mask` (`ota self`: `codecs=0x14`, or `0x34` with codec 5); only then does the node
 accept codec 4. Before it approves, the app decodes the whole stream once with that decoder
 (`OtaInplaceLzma.h`): the bootloader can only notice a broken stream after its commit point. A header the decoder
 cannot use is refused by the bootloader before any write (`blrc` `0xBD`). Staging limits (§12) apply to the
 staged, compressed container. Measured on a T096: 18.13.16 → 19.0.1 drops from 157,038 B (codec 2) to 81,589 B,
 which fits the normal staging area. The page's "Compression: Automatic" picks the smaller of codec 2 and 4;
 "Off" keeps codec 2 for nodes whose bootloader predates codec 4.
+
+**Codec 5 (bootloader image, nRF52).** A new OTAFIX bootloader, always whole: `FULL`, `image_size` = 40,960
+(the region `0xF4000..0xFE000`), `payload` = 3 zero bytes + that region (40,963 B). The pad puts the image on a
+word boundary in the staged container (a container starts on a flash page; its payload starts at
+8 + 233 + 8 × leaves, which is 1 mod 4), so the MBR can copy it from there. `image_hash` = sha2-256:32 of the
+region without the pad. `hw_id` is empty, `base_hash` zero. `target_id` = sha2-256:4 of `"bl:" + board` (LE),
+where `board` is the bootloader's `BOARD` (`make BOARD=heltec_t096`), so autofetch (own target only) never takes
+one. `fw_version` = the bootloader version packed like a firmware version (0.9.2 → `0x00090200`).
+
+The bootloader's `MOTABLDR` marker grows to 48 bytes with feature bit `0x04` (EXT): `sd_version` (u16, 0x0611 =
+S140 6.1.1), 2 reserved bytes, `bl_version` (u32, major << 16 | minor << 8 | patch) and `board` (24 bytes, zero
+padded). The USB VID/PID is not used to identify the board: boards share them (T096, T1 and T114 are all
+239A:0071). A bootloader with codec 5 sets bit 5 in `codec_mask` (`codecs=0x34`).
+
+A node accepts codec 5 only if it is a repeater or sensor build (`mota_nrf52_role_keeps_extrafs_free()`) and its
+bootloader has bit 5 and EXT. It fetches one only on request (`ota get`, `ota update`, a nudge) and installs it
+only on `ota install` or `ota update`: auto-install and an install nudge leave it staged (`ota status`:
+"bootloader update fetched: install it with `ota install`"). Before approving, the app requires a signature
+by a key in `ota key`, and checks what the bootloader checks again (`OtaBlImage.h`): the vector table (stack in
+RAM, reset handler in the region), the new image's marker (EXT, same board and SoftDevice as the running
+bootloader, `apply_abi` ≥ 3, codec 2, journal) and that it differs from the running bootloader. There is no base
+or workspace check.
+
+The bootloader repeats those checks (and `image_hash`) before it writes anything, clears the approval, and calls
+`SD_MBR_COMMAND_COPY_BL` with the staged image. The MBR finishes the copy across a power cut (its parameter page)
+and starts the new bootloader, which boots the unchanged app. `blrc` (`GPREGRET2`): `0xC0` handed to the MBR,
+`0xC1` image unusable (size, pad, hash, vectors, not `FULL`), `0xC2` other board or SoftDevice, or not OTA
+capable, `0xC3` the MBR refused, `0xC4` same bootloader as running. On any refusal the app boots unchanged.
+
+A bootloader .hex and the update .uf2 of the same build can give different images (and update ids): `uf2conv`
+fills an unused gap before the bootloader settings with zeros instead of 0xFF. Both install the same code.
 
 Compression is internal to the detools patch and must be supported by the applier. Patches are produced by
 **detools 0.53.0** (`tools/mota` → `detools.create_patch`) and decoded on-device by detools' embeddable C

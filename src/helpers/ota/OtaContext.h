@@ -127,8 +127,15 @@ struct OtaContext {
   // Apply the COMPLETE fetched .mota (platform dispatch) and arm the slot; sets apply_pending on success
   // so the deferred-reboot path (mesh loop) takes over. Caller ensures the fetch is COMPLETE. Shared by
   // manual `ota applydelta` and the auto-install path.
-  bool apply_fetched(char* msg) {
+  // operator: an explicit `ota install` / `ota update` (local or remote admin). Only then is a bootloader image
+  // (codec 5) installed; auto-install and nudges leave it staged with a note.
+  bool apply_fetched(char* msg, bool operator_request = false) {
     manager.clear_probe_note();      // from here on a refusal reason is about the staged update itself
+    if (!operator_request && staged_codec() == CODEC_BOOTLOADER) {
+      snprintf(msg, 96, "bootloader update fetched: install it with `ota install`");
+      snprintf(last_refusal, sizeof last_refusal, "%s", msg);
+      return false;
+    }
     // hardware-compatibility gate (brick-safety) — refuse a .mota whose hw_id is for different hardware,
     // independent of signature; covers a manual cross-target `ota dev want` onto an incompatible board.
     {
@@ -158,6 +165,14 @@ struct OtaContext {
     return ok;
   }
   char     last_refusal[72] = {0};   // why the last install of the COMPLETE fetch was refused ("" = none)
+
+  // codec_id of the staged .mota (0xFF if none / unreadable)
+  uint8_t staged_codec() {
+    uint8_t hdr[8], mf[MOTA_OFF_CODEC + 1];
+    if (fetch_store.staged_size() < 8 + sizeof(mf) || !fetch_store.read(0, hdr, 8) || memcmp(hdr, MOTA_MAGIC, 4) != 0
+        || !fetch_store.read(8, mf, sizeof(mf))) return 0xFF;
+    return mf[MOTA_OFF_CODEC];
+  }
 
   // Deferred apply-reboot: a verified `ota applydelta` approves the update but does NOT reboot inline,
   // so the CLI can first deliver the "verified; applying" reply (over LoRa it's the only way the
@@ -244,6 +259,11 @@ struct OtaContext {
     manager.set_apply_codec(CODEC_DETOOLS_INPLACE);
     if (bootloaderCaps().codec_mask & (1u << CODEC_DETOOLS_INPLACE_LZMA))
       manager.set_apply_codec2(CODEC_DETOOLS_INPLACE_LZMA);   // ~half the size; this bootloader unpacks it
+    // bootloader images: repeater/sensor only, and only a bootloader that installs them (it names its board);
+    // never auto-fetched (their target is ota_bl_target_id(board), not ours), so only `ota get` / `ota update`
+    if (mota_nrf52_role_keeps_extrafs_free() && (bootloaderCaps().codec_mask & (1u << CODEC_BOOTLOADER))
+        && (bootloaderCaps().features & MOTA_BL_FEAT_EXT))
+      manager.set_apply_codec3(CODEC_BOOTLOADER);
 #elif defined(ESP32_PLATFORM)
     manager.set_apply_codec(CODEC_DETOOLS_SEQUENTIAL);   // preferred (streams straight to the slot)
     manager.set_apply_codec2(CODEC_DETOOLS_INPLACE);     // also accepted -> a single in-place .mota fits both

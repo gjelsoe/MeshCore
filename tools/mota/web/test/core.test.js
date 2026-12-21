@@ -227,6 +227,48 @@ async function t(name, fn) {
     assert.strictEqual(l.poll(3100), `ota host ${mid}`);
     l.onRead(0, 100, 3200); assert.strictEqual(l.poll(3200 + 61000), null); assert(/stopped copying/.test(l.error));
   });
+  await t('bootloader image (codec 5): region, marker, package, refusals', async () => {
+    // synthetic 40 KB region: vector table + MOTABLDR marker with board / SoftDevice / version (OtaBlImage.h)
+    const region = (board = 'heltec_t096', codecs = 0x34, features = 0x07) => {
+      const r = new Uint8Array(C.BL_SIZE).fill(0xff), dv = new DataView(r.buffer);
+      dv.setUint32(0, 0x20040000, true); dv.setUint32(4, 0x000fcadd, true);
+      const o = 0x90dc; r.set(new TextEncoder().encode('MOTABLDR'), o);
+      dv.setUint16(o + 8, 3, true); dv.setUint16(o + 10, codecs, true); r[o + 12] = features; r[o + 13] = r[o + 14] = r[o + 15] = 0;
+      dv.setUint16(o + 16, 0x0611, true); dv.setUint16(o + 18, 0, true); dv.setUint32(o + 20, 0x000902, true);
+      r.fill(0, o + 24, o + 48); r.set(new TextEncoder().encode(board), o + 24);
+      return r;
+    };
+    // a .hex with the SoftDevice and the bootloader: only 0xF4000..0xFE000 is taken
+    const hexOf = (segs) => {
+      const lines = []; const rec = (a, t, d) => { const b = [d.length, (a >> 8) & 255, a & 255, t, ...d];
+        const sum = (256 - (b.reduce((x, y) => x + y, 0) & 255)) & 255;
+        lines.push(':' + [...b, sum].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()); };
+      for (const [addr, data] of segs) for (let i = 0; i < data.length; i += 16) {
+        const a = addr + i; rec(0, 4, [(a >>> 24) & 255, (a >>> 16) & 255]); rec(a & 0xffff, 0, [...data.subarray(i, i + 16)]); }
+      rec(0, 1, []); return lines.join('\n');
+    };
+    const r = region();
+    const hex = new TextEncoder().encode(hexOf([[0x1000, new Uint8Array(64).fill(0x11)], [C.BL_START, r]]));
+    const got = C.bootloaderRegion(hex, 'bl_s140.hex');
+    assert(got && eq(got, r), 'region from .hex');
+    assert.strictEqual(C.bootloaderRegion(new TextEncoder().encode(hexOf([[0x26000, new Uint8Array(64)]])), 'app.hex'), null, 'an app .hex is no bootloader');
+    const { bytes, manifest: m } = await C.buildBootloaderMota({ region: r, seed });
+    assert.deepStrictEqual(await C.verifyMota(bytes), []);
+    assert.strictEqual(m.codec, C.CODEC.BOOTLOADER); assert(m.full && m.signed);
+    assert.strictEqual(m.imageSize, C.BL_SIZE); assert.strictEqual(m.payloadSize, C.BL_PAD + C.BL_SIZE);
+    assert.strictEqual(m.bl.board, 'heltec_t096'); assert.strictEqual(m.bl.sd, 0x0611); assert.strictEqual(C.versionStr(m.fwVersion), '0.9.2');
+    assert.strictEqual(m.targetId, new DataView((await C.sha256(new TextEncoder().encode('bl:heltec_t096'))).buffer).getUint32(0, true));
+    assert(eq(bytes.subarray(m.payloadOff, m.payloadOff + 3), new Uint8Array(3)), 'pad');
+    assert(eq(bytes.subarray(8 + 28, 8 + 60), await C.sha256(r)), 'image_hash is over the region, without the pad');
+    assert(/^bootloader_heltec_t096_v0\.9\.2_[0-9A-F]{8}\.mota$/.test(C.suggestedName(m)), C.suggestedName(m));
+    await assert.rejects(C.buildBootloaderMota({ region: r, seed: null }), /must be signed/);
+    await assert.rejects(C.buildBootloaderMota({ region: region('heltec_t096', 0x14, 0x03), seed }), /does not name its board/);
+    await assert.rejects(C.buildBootloaderMota({ region: region('heltec_t096', 0x30), seed }), /could not apply OTA/);
+    const nomark = region(); nomark[0x90dc] = 0x58;
+    await assert.rejects(C.buildBootloaderMota({ region: nomark, seed }), /no OTA marker/);
+    const novec = region(); novec.fill(0xff, 0, 8);
+    await assert.rejects(C.buildBootloaderMota({ region: novec, seed }), /vector table/);
+  });
   console.log(fails ? `\n${fails} FAILED` : '\nall passed');
   process.exit(fails ? 1 : 0);
 })();

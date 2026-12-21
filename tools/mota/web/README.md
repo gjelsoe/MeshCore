@@ -10,9 +10,11 @@ It does what vk496's `motatool build` + `motatool serve --nudge` do for format 2
    optionally, the firmware currently installed on the node to get a small delta (`.hex`/`.uf2`/`.zip` → nRF52 in-place,
    `.bin` → ESP32 sequential). *Compression: Automatic* wraps the delta in LZMA when that is smaller (codec 3 for
    ESP32, codec 4 for nRF52, about half the size); *Off* keeps the plain patch for older ESP32 firmware and for
-   nRF52 bootloaders without codec 4 (`ota self` does not show `codecs=0x14`). The page builds a format-v3 `.mota` and signs it with your Ed25519 key
+   nRF52 bootloaders without codec 4 (`ota self` shows neither `codecs=0x14` nor `0x34`). The page builds a format-v3 `.mota` and signs it with your Ed25519 key
    (`motatool keygen` format: 64 hex chars; the page can also create one). The standalone motatool still builds
    format 2, which this firmware refuses, so use the page.
+   A bootloader `.hex` / `update-*.uf2` (data at `0xF4000`) becomes a signed **bootloader update** (codec 5) for
+   nRF52 repeaters and sensors whose bootloader shows `codecs=0x34`; the node only installs it on `ota install`.
 2. **Repeater on USB** — connect any node running OTA firmware; *Start serving* sends `ota folder on` and the
    page answers its `mota-seeder` requests, so the node relays the package to the mesh.
 3. **Nodes to update** — paste public keys (full or ≥ 12 hex chars). The page sends `ota nudge <key> <mid>` on the

@@ -158,7 +158,7 @@ void Mesh::loop() {
                               (unsigned)uxTaskGetStackHighWaterMark(nullptr));
         OTA_MARK(tb);
 #endif
-        oc.apply_fetched(msg);   // sets apply_pending on success, else last_refusal (shown by `ota status`)
+        oc.apply_fetched(msg, true);   // sets apply_pending on success, else last_refusal (shown by `ota status`)
 #if defined(OTA_TRACE) && defined(NRF52_PLATFORM)
         snprintf(tb, sizeof tb, "install: stack free min=%u words (after)",
                  (unsigned)uxTaskGetStackHighWaterMark(nullptr));
@@ -266,9 +266,11 @@ void Mesh::loop() {
                // a nudge does not retry an update that already failed here (`ota update` / `ota install` still can)
                && (!oc.manager.oneshot_trusted_only() || !oc.manager.blocked(oc.manager.fetchManifestId()))) {
       _ota_autoinstall_tried = true;
+      const bool by_operator = !oc.manager.oneshot_trusted_only();   // `ota update` (admin), not a nudge
       oc.manager.clear_oneshot();
       char msg[100];
-      oc.apply_fetched(msg);   // hw / base / signature / allowlist gates; arms + sets apply_pending if all pass
+      // only the operator's own request may install a bootloader image (codec 5)
+      oc.apply_fetched(msg, by_operator);   // hw / base / signature / allowlist gates; arms + sets apply_pending
     } else if (!_ota_autoinstall_tried && !oc.apply_pending
                && oc.autoinstall == ota::OtaContext::AUTOINSTALL_TRUSTED
                // a targeted fetch-only request (`ota update <mid> fetch`, nudge `fetch`) is not installed here

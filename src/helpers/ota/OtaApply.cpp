@@ -23,6 +23,7 @@
   #include "OtaFlashLayout_nrf52.h"
   #include "OtaBlInfo.h"            // read the bootloader capability marker before arming an apply
   #include "OtaInplaceLzma.h"       // codec 4: decode the LZMA stream once before approving
+  #include "OtaBlImage.h"           // codec 5: checks on a new bootloader image before approving it
   #include "flash/flash_nrf5x.h"  // Adafruit core internal-flash driver (has its own extern "C")
   #include "nrf.h"
   #include "nrf_soc.h"
@@ -470,11 +471,48 @@ uint8_t ota_bootloader_last_rc() {             // bootloader's last in-place-app
   return (uint8_t)v;
 }
 
+// Mark the staged manifest APPROVED in flash (buf is the memory-mapped staging region, so m.approval is a
+// real flash address). NOR-clear over the erased 0xFFFFFFFF -> "APRV".
+static bool approve_staged(const MotaManifest& m, char* msg) {
+  uint32_t approval_addr = (uint32_t)(uintptr_t)m.approval;
+  if (flash_nrf5x_write(approval_addr, APPROVAL_YES, 4) < 0) { strcpy(msg, "approval write failed"); return false; }
+  flash_nrf5x_flush();
+  if (memcmp((const void*)(uintptr_t)approval_addr, APPROVAL_YES, 4) != 0) { strcpy(msg, "approval not set"); return false; }
+  return true;
+}
+
+// Codec 5: a new bootloader. The bootloader checks the image again and has the MBR copy it (ota_delta.c);
+// the app is not touched. Stricter than an app update: repeater/sensor builds only, and signed by a trusted key.
+static bool apply_bootloader_nrf52(const uint8_t* buf, uint32_t len, const MotaManifest& m,
+                                   const SignerAllowlist& allow, ApplyState& st, char* msg) {
+  if (!mota_nrf52_role_keeps_extrafs_free()) { strcpy(msg, "bootloader updates over OTA: repeater and sensor only"); return false; }
+  VerifyResult vr = ota_verify(buf, len, allow);
+  st.sig_ok = vr.sig_ok; st.trusted = vr.trusted;
+  if (!vr.root_ok || !vr.payload_ok || !vr.image_ok) { strcpy(msg, "payload hash mismatch (incomplete or corrupt .mota)"); return false; }
+  if (!vr.is_signed) { strcpy(msg, "a bootloader update must be signed"); return false; }
+  if (!vr.sig_ok)    { strcpy(msg, "bad signature"); return false; }
+  if (!vr.trusted)   { strcpy(msg, "untrusted signer (pubkey not in allowlist)"); return false; }
+  OtaBlCaps img;
+  const BlImageVerdict v = ota_bl_image_check(m, ota_bootloader_caps(), (const uint8_t*)(uintptr_t)MOTA_NRF52_BL_START, &img);
+  if (v != BLI_OK) { snprintf(msg, 159, "refused: %s", ota_bl_verdict_text(v)); return false; }
+  st.slot_ok = true;
+  if (!approve_staged(m, msg)) return false;
+  snprintf(msg, 159, "bootloader %u.%u.%u for %s verified (signer trusted); rebooting — it replaces itself, then this fw starts again",
+           (unsigned)(img.bl_version >> 16) & 0xFF, (unsigned)(img.bl_version >> 8) & 0xFF, (unsigned)img.bl_version & 0xFF, img.board);
+  return true;
+}
+
 bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlist& allow,
                           ApplyState& st, char* msg) {
   st = ApplyState();
   MotaManifest m;
   if (!mota_parse(buf, len, m)) { strcpy(msg, "parse failed"); return false; }
+  if (m.codec_id == CODEC_BOOTLOADER) {
+    st.image_size = m.image_size;
+    memcpy(st.image_hash, m.image_hash, 32);
+    st.manifest_ok = true;
+    return apply_bootloader_nrf52(buf, len, m, allow, st, msg);
+  }
   if (m.is_full() || (m.codec_id != CODEC_DETOOLS_INPLACE && m.codec_id != CODEC_DETOOLS_INPLACE_LZMA)) {
     strcpy(msg, "not an in-place delta"); return false; }
   st.image_size = m.image_size;
@@ -540,12 +578,7 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
     if (!vr.trusted) { strcpy(msg, "untrusted signer (pubkey not in allowlist)"); return false; }
   }
 
-  // mark the staged manifest APPROVED in flash (buf is the memory-mapped staging region, so
-  // m.approval is a real flash address). NOR-clear over the erased 0xFFFFFFFF -> "APRV".
-  uint32_t approval_addr = (uint32_t)(uintptr_t)m.approval;
-  if (flash_nrf5x_write(approval_addr, APPROVAL_YES, 4) < 0) { strcpy(msg, "approval write failed"); return false; }
-  flash_nrf5x_flush();
-  if (memcmp((const void*)(uintptr_t)approval_addr, APPROVAL_YES, 4) != 0) { strcpy(msg, "approval not set"); return false; }
+  if (!approve_staged(m, msg)) return false;
 
   // Approved. Do NOT reset here — return so the caller can deliver `msg` to the operator first; the
   // deferred ota_reboot_to_apply() (after the reply is sent) does the actual handoff to the bootloader.

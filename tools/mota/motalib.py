@@ -50,8 +50,12 @@ CODEC_FULL = 0
 CODEC_DETOOLS_SEQUENTIAL = 1   # detools `sequential` patch (decoded on-device by vendored detools C)
 CODEC_DETOOLS_INPLACE = 2      # detools `in-place` patch (nRF52 bootloader-handoff path; TBD)
 CODEC_DETOOLS_SEQUENTIAL_LZMA = 3   # a detools `sequential` (CRLE) patch wrapped in "LZMA alone" (see lzma_wrap)
+CODEC_DETOOLS_INPLACE_LZMA = 4      # a detools `in-place` patch wrapped the same way (nRF52 OTAFIX bootloader)
+CODEC_BOOTLOADER = 5                # nRF52 bootloader image: BL_IMAGE_PAD zero bytes + the 40 KB region 0xF4000..
+BL_IMAGE_PAD, BL_IMAGE_SIZE = 3, 0xFE000 - 0xF4000
 CODEC_NAMES = {CODEC_FULL: "full", CODEC_DETOOLS_SEQUENTIAL: "detools-sequential",
-               CODEC_DETOOLS_INPLACE: "detools-in-place", CODEC_DETOOLS_SEQUENTIAL_LZMA: "detools-sequential+lzma"}
+               CODEC_DETOOLS_INPLACE: "detools-in-place", CODEC_DETOOLS_SEQUENTIAL_LZMA: "detools-sequential+lzma",
+               CODEC_DETOOLS_INPLACE_LZMA: "detools-in-place+lzma", CODEC_BOOTLOADER: "bootloader"}
 
 # LZMA wrapper parameters (must match the device decoder, src/helpers/ota/OtaLzma.h): lc=0 lp=0 pb=0 suit the
 # bsdiff stream, and a 4 KB dictionary is as good as a large one there while keeping the node's RAM small.
@@ -514,8 +518,11 @@ def verify(parsed: Parsed, *, expect_pub: Optional[bytes] = None,
 
     if mh32(payload) != m.payload_hash:
         problems.append("payload_hash does not match payload")
-    # image_hash: directly checkable only for full images (payload IS the image)
-    if m.is_full:
+    # image_hash: directly checkable only for full images (payload IS the image; a bootloader image follows its pad)
+    if m.is_full and m.codec_id == CODEC_BOOTLOADER:
+        if len(payload) != BL_IMAGE_PAD + BL_IMAGE_SIZE or mh32(payload[BL_IMAGE_PAD:]) != m.image_hash:
+            problems.append("image_hash does not match the bootloader image")
+    elif m.is_full:
         if mh32(payload) != m.image_hash:
             problems.append("image_hash does not match full payload")
     elif base_image is not None:

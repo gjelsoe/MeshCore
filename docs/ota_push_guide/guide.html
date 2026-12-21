@@ -118,7 +118,7 @@ details, or with the command <code>get public.key</code> on the node.</p>
     you don't have it; the page then sends the complete firmware, which takes much longer.</li>
   <li><b>Delta type</b> and <b>Compression</b>: leave both on <i>Automatic</i>. Set Compression to <i>Off</i> only
     for ESP32 nodes that still run an older OTA firmware without LZMA support, and for nRF52 nodes whose
-    bootloader cannot unpack LZMA (<code>ota self</code> on the node does not show <code>codecs=0x14</code>).</li>
+    bootloader cannot unpack LZMA (<code>ota self</code> on the node shows neither <code>codecs=0x14</code> nor <code>0x34</code>).</li>
   <li><b>Signing key</b>: the first time, click <i>Create a new key</i>. Two files are downloaded:
     <code>mota_signing.key</code> (private, keep it safe) and <code>mota_signing.key.pub</code> (public). Next time,
     click <i>Load key file</i> and choose your <code>.key</code> file. Always use the same key, since the nodes
@@ -262,6 +262,12 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
     and can take a few hours. For a planned update you can lift the limit on the nodes involved with
     <code>ota config airtime off</code>, and set it back with <code>ota config airtime 10</code>.
     <code>ota config airtime</code> shows the current share and how much is left.</li>
+  <li><b>Bootloader updates (nRF52 repeater or sensor).</b> Choose the bootloader's <code>.hex</code> or
+    <code>update-*.uf2</code> as <i>New firmware</i> and leave the installed firmware empty; the summary then
+    says <i>Bootloader (nRF52)</i> with the board and SoftDevice. It must be signed. Only nodes whose bootloader can
+    install bootloaders fetch it (<code>ota self</code> shows <code>bootloader 0.9.2 &lt;board&gt;</code> and
+    <code>codecs=0x34</code>), and they never install it by themselves: after the download, run
+    <code>ota install</code> on the node (remote admin is fine). Try it on a node you can reach by USB first.</li>
   <li><b>Keep your private key safe.</b> Anyone with your <code>.key</code> file can sign updates your nodes will
     accept. Never share it, and keep a backup.</li>
 </ul>
@@ -317,9 +323,14 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
   <tr><td>An ESP32 node never starts fetching</td><td>It may run an older OTA firmware without LZMA support. Set
     Compression to <i>Off</i>, build again and send the request again.</td></tr>
   <tr><td>An nRF52 node never starts fetching an LZMA update</td><td>The summary says <i>in-place + LZMA</i>, but
-    the node's bootloader cannot unpack it (<code>ota self</code> does not show <code>codecs=0x14</code>), so it
+    the node's bootloader cannot unpack it (<code>ota self</code> shows neither <code>codecs=0x14</code> nor <code>0x34</code>), so it
     ignores the update. Update the bootloader, or set Compression to <i>Off</i>, build again and send the request
     again.</td></tr>
+  <tr><td>A bootloader update is downloaded but not installed</td><td>As intended: <code>ota status</code> says
+    "bootloader update fetched: install it with <code>ota install</code>". Run that command on the node.</td></tr>
+  <tr><td><code>ota install</code> of a bootloader is refused</td><td><code>ota status</code> says why, for example
+    "bootloader is for another board or SoftDevice" (build the bootloader for that board),
+    "already running this bootloader", or "a bootloader update must be signed".</td></tr>
 </table>
 
 <div class="keep"><h2>Checklist</h2>

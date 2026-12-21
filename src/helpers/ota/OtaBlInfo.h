@@ -18,36 +18,57 @@
 namespace mesh {
 namespace ota {
 
-// 16-byte marker: magic[8] "MOTABLDR" + apply_abi(2) + codec_mask(2) + reserved(4).
+// Marker: magic[8] "MOTABLDR" + apply_abi(2) + codec_mask(2) + features(1) + reserved(3), and with
+// MOTA_BL_FEAT_EXT: sd_version(2) + reserved(2) + bl_version(4) + board[24] (48 bytes in all).
 static const uint8_t OTA_BL_MAGIC[8] = { 'M','O','T','A','B','L','D','R' };
+static const uint32_t OTA_BL_MARKER_LEN = 16, OTA_BL_MARKER_EXT_LEN = 48, OTA_BL_BOARD_LEN = 24;
 
 struct OtaBlCaps {
   bool     present = false;
   uint16_t apply_abi = 0;    // max .mota format_ver the bootloader can apply
   uint16_t codec_mask = 0;   // bit i set => can apply codec_id i (in-place delta = bit 2)
   uint8_t  features = 0;     // MOTA_BL_FEAT_* (byte 12; 0 in bootloaders that predate it)
+  // only with MOTA_BL_FEAT_EXT (else 0 / ""):
+  uint16_t sd_version = 0;   // SoftDevice the bootloader is built for, e.g. 0x0611 = S140 6.1.1
+  uint32_t bl_version = 0;   // (major << 16) | (minor << 8) | patch
+  char     board[OTA_BL_BOARD_LEN + 1] = {0};   // its BOARD (make BOARD=...), e.g. "heltec_t096"
 };
 // Power-safe apply: the bootloader journals progress (MOTA_NRF52_JOURNAL) and resumes an interrupted apply.
 static const uint8_t MOTA_BL_FEAT_JOURNAL = 0x01;
 // High staging: the bootloader accepts GPREGRET_OTA_APPLY_HIGH (container below 0xEC000, journal at 0xEC000).
 static const uint8_t MOTA_BL_FEAT_HIGH_STAGE = 0x02;
+// The marker carries sd_version / bl_version / board (a bootloader image is checked against them, codec 5).
+static const uint8_t MOTA_BL_FEAT_EXT = 0x04;
 
-// Scan the bootloader flash region for the marker. Returns {present=false} if not found / non-nRF52.
-inline OtaBlCaps ota_bootloader_caps() {
+// Find the marker in a bootloader image (`len` bytes) and parse it. Returns {present=false} if there is none.
+inline OtaBlCaps ota_bl_caps_parse(const uint8_t* img, uint32_t len) {
   OtaBlCaps c;
-#if defined(NRF52_PLATFORM)
-  const uint8_t* lo = (const uint8_t*)(uintptr_t)MOTA_NRF52_BL_START;
-  const uint8_t* hi = (const uint8_t*)(uintptr_t)MOTA_NRF52_BL_END;
-  for (const uint8_t* p = lo; p + 16 <= hi; p++) {
+  for (uint32_t i = 0; i + OTA_BL_MARKER_LEN <= len; i++) {
+    const uint8_t* p = img + i;
     if (p[0] != OTA_BL_MAGIC[0] || memcmp(p, OTA_BL_MAGIC, 8) != 0) continue;
     c.present    = true;
     c.apply_abi  = (uint16_t)(p[8]  | ((uint16_t)p[9]  << 8));
     c.codec_mask = (uint16_t)(p[10] | ((uint16_t)p[11] << 8));
     c.features   = p[12];
+    if ((c.features & MOTA_BL_FEAT_EXT) && i + OTA_BL_MARKER_EXT_LEN <= len) {
+      c.sd_version = (uint16_t)(p[16] | ((uint16_t)p[17] << 8));
+      c.bl_version = (uint32_t)p[20] | ((uint32_t)p[21] << 8) | ((uint32_t)p[22] << 16) | ((uint32_t)p[23] << 24);
+      memcpy(c.board, p + 24, OTA_BL_BOARD_LEN); c.board[OTA_BL_BOARD_LEN] = 0;
+    } else {
+      c.features &= (uint8_t)~MOTA_BL_FEAT_EXT;   // cut off at the end of the image: treat as an older marker
+    }
     break;
   }
-#endif
   return c;
+}
+
+// Scan the bootloader flash region for the marker. Returns {present=false} if not found / non-nRF52.
+inline OtaBlCaps ota_bootloader_caps() {
+#if defined(NRF52_PLATFORM)
+  return ota_bl_caps_parse((const uint8_t*)(uintptr_t)MOTA_NRF52_BL_START, MOTA_NRF52_BL_END - MOTA_NRF52_BL_START);
+#else
+  return OtaBlCaps();
+#endif
 }
 
 #if defined(NRF52_PLATFORM)

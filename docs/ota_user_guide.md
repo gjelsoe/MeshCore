@@ -151,12 +151,23 @@ automatically.)
 
 > **nRF52: how big an update can be.** An nRF52 node installs a *delta* (the difference from the firmware it
 > runs) and must store it before installing. With the current MeshCore bootloader the delta can be
-> LZMA-compressed, about half the size (`ota self` shows `codecs=0x14`). A companion has room for 86,016 B. A **repeater or sensor** with
+> LZMA-compressed, about half the size (`ota self` shows `codecs=0x14` or `0x34`). A companion has room for 86,016 B. A **repeater or sensor** with
 > the current MeshCore bootloader has room for 188,416 B (`ota` shows `bl:apply+resume+high`); `ota self`
 > shows the limit as `max delta`. A bigger delta is refused with "update too large to install here". Then
 > update in two steps via a version in between, or once over USB/Bluetooth.
 
 After it reboots, run `ota status` to confirm the new version.
+
+> **nRF52 repeater or sensor: updating the bootloader.** With the current MeshCore bootloader (`ota self`
+> shows `bootloader 0.9.2 heltec_t096 …` and `codecs=0x34`) a repeater or sensor can also receive a new
+> bootloader over the air. Build the package in the push page from the bootloader's `.hex` or `update-*.uf2`;
+> it must be signed by a key the node trusts. The node downloads it like any update (`ota ls` shows it as
+> `bootloader [your board]`) but never installs it by itself, also not with `autoinstall trusted` or an install
+> request from the push page: run `ota install` (locally or as remote admin). Before rebooting, the node checks
+> that the new bootloader is for the same board and SoftDevice and can still install OTA updates; the bootloader
+> checks again and then the chip's own copy routine replaces it (power-cut safe). The firmware is not touched.
+> Afterwards `ota self` shows the new version. Try a new bootloader on a node you can reach by USB first: a
+> bootloader that starts but behaves wrongly can only be fixed by USB or SWD.
 
 ### 5. If something goes wrong
 

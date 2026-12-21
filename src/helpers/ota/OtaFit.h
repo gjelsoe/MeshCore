@@ -24,6 +24,7 @@ enum FitVerdict : uint8_t { FIT_OK = 0, FIT_WRONG_BASE, FIT_SAME_IMAGE, FIT_OLDE
 // self_root4: first 4 bytes of our own image's merkle root (its manifest id), or nullptr if not known yet.
 inline FitVerdict ota_fit_verdict(const MotaManifest& m, const SelfFwInfo& self, const uint8_t* self_root4) {
   if (!self.valid) return FIT_OK;                                    // unknown self: no basis to refuse
+  if (m.codec_id == CODEC_BOOTLOADER) return FIT_OK;                 // not the app: its version and root don't compare
   if (!m.is_full() && memcmp(self.body_hash, m.base_hash, 8) != 0) return FIT_WRONG_BASE;
   if (self_root4 && memcmp(self_root4, m.merkle_root, 4) == 0) return FIT_SAME_IMAGE;
   if (m.fw_version && self.fw_version) {                             // 0 = no version info (dev build)
