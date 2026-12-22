@@ -61,6 +61,21 @@ TEST(OtaBlImage, OlderMarkerHasNoBoard) {
   EXPECT_EQ(c.board[0], 0); EXPECT_EQ(c.sd_version, 0);
 }
 
+TEST(OtaBlImage, ForeignForkMarkerGetsNoFeatures) {
+  // mikecarper's OTAFIX fork: same magic, codec_mask 0x05 / 0x04, byte 12 = storage flags (0x02 = staging
+  // ceiling, 0x04 = QSPI, 0x08 = bootloader update). Must not read as HIGH_STAGE / EXT / JOURNAL here.
+  for (uint16_t codecs : { (uint16_t)0x05, (uint16_t)0x04 }) {
+    auto r = region("heltec_t096", 0x0611, codecs, 0x0A);
+    OtaBlCaps c = ota_bl_caps_parse(r.data(), (uint32_t)r.size());
+    ASSERT_TRUE(c.present);
+    EXPECT_TRUE(c.foreign);
+    EXPECT_EQ(c.features, 0);
+    EXPECT_EQ(c.board[0], 0);
+  }
+  auto ours = region();
+  EXPECT_FALSE(ota_bl_caps_parse(ours.data(), (uint32_t)ours.size()).foreign);
+}
+
 TEST(OtaBlImage, MarkerCutOffAtTheEndIsTreatedAsOld) {
   auto r = region();
   OtaBlCaps c = ota_bl_caps_parse(r.data(), MARK + 20);    // the 16 base bytes fit, the extension does not
@@ -117,6 +132,10 @@ TEST(OtaBlImage, Refusals) {
     EXPECT_EQ(ota_bl_image_check(p.m, run, nullptr), BLI_OTHER_BOARD); }
   { Pkg p(region("heltec_t096", 0x0611, 0x30));           // no in-place deltas
     EXPECT_EQ(ota_bl_image_check(p.m, run, nullptr), BLI_NOT_OTA); }
+  { Pkg p(region("heltec_t096", 0x0611, 0x14, 0x07));     // could not take the next bootloader
+    EXPECT_EQ(ota_bl_image_check(p.m, run, nullptr), BLI_NOT_OTA); }
+  { Pkg p(region("heltec_t096", 0x0611, 0x05, 0x0E));     // the other fork's bootloader (QSPI flag = our EXT bit)
+    EXPECT_EQ(ota_bl_image_check(p.m, run, nullptr), BLI_NO_MARKER); }
   { Pkg p(region("heltec_t096", 0x0611, 0x34, 0x06));     // no journal
     EXPECT_EQ(ota_bl_image_check(p.m, run, nullptr), BLI_NOT_OTA); }
 }

@@ -31,7 +31,7 @@ enum BlImageVerdict : uint8_t {
   BLI_BAD_IMAGE,       // pad not zero, or no valid vector table (stack in RAM, reset handler in the region)
   BLI_NO_MARKER,       // the new bootloader has no (extended) marker: it could not take OTA updates
   BLI_OTHER_BOARD,     // built for another board or SoftDevice
-  BLI_NOT_OTA,         // would not apply format 3 in-place deltas with a journal (the node's way back)
+  BLI_NOT_OTA,         // would not apply format 3 in-place deltas with a journal, or take another bootloader
   BLI_RUNNING_OLD,     // the running bootloader does not install bootloader images / has no board name
   BLI_SAME,            // identical to the running bootloader
 };
@@ -69,7 +69,7 @@ inline BlImageVerdict ota_bl_image_check(const MotaManifest& m, const OtaBlCaps&
   if (!c.present || !(c.features & MOTA_BL_FEAT_EXT)) return BLI_NO_MARKER;
   if (strncmp(c.board, running.board, OTA_BL_BOARD_LEN) != 0 || c.sd_version != running.sd_version) return BLI_OTHER_BOARD;
   if (c.apply_abi < MOTA_FORMAT_VER || !(c.codec_mask & (1u << CODEC_DETOOLS_INPLACE))
-      || !(c.features & MOTA_BL_FEAT_JOURNAL)) return BLI_NOT_OTA;
+      || !(c.codec_mask & (1u << CODEC_BOOTLOADER)) || !(c.features & MOTA_BL_FEAT_JOURNAL)) return BLI_NOT_OTA;
   if (running_img && memcmp(img, running_img, MOTA_BL_IMAGE_SIZE) == 0) return BLI_SAME;
   return BLI_OK;
 }

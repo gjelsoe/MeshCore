@@ -134,7 +134,9 @@
     for (let i = 0; i + 16 <= img.length; i++) {
       if (img[i] !== M[0] || !M.every((v, k) => img[i + k] === v)) continue;
       const r = { abi: img[i + 8] | (img[i + 9] << 8), codecs: img[i + 10] | (img[i + 11] << 8), features: img[i + 12],
-        sd: 0, version: 0, board: '' };
+        sd: 0, version: 0, board: '', foreign: false };
+      // byte 12 is ours only with codec bit 4: mikecarper's OTAFIX fork uses the same magic, byte 12 = storage flags
+      if (!(r.codecs & 0x10)) { r.foreign = r.features !== 0; r.features = 0; }
       if ((r.features & 0x04) && i + 48 <= img.length) {
         r.sd = img[i + 16] | (img[i + 17] << 8); r.version = rdU32(img, i + 20);
         const b = img.subarray(i + 24, i + 48), z = b.indexOf(0);
@@ -169,9 +171,11 @@
       throw new Error('not a bootloader image (no vector table at 0xF4000)');
     const k = blMarker(img);
     if (!k) throw new Error('this bootloader has no OTA marker (MOTABLDR): a node could never update again over OTA');
+    if (k.foreign) throw new Error('this bootloader is from another OTAFIX fork (different marker): it cannot be sent this way');
     if (!(k.features & 0x04)) throw new Error('this bootloader does not name its board (older OTAFIX): it cannot be sent over OTA');
     if (k.abi < FORMAT_VER || !(k.codecs & (1 << CODEC.INPLACE)) || !(k.features & 0x01))
       throw new Error('this bootloader could not apply OTA updates (format 3 in-place deltas with a journal)');
+    if (!(k.codecs & (1 << CODEC.BOOTLOADER))) throw new Error('this bootloader could not take the next bootloader update over OTA');
     return k;
   }
   /** Signed codec-5 .mota for a bootloader region. Target id = sha2-256:4("bl:" + board), as OtaBlImage.h. */

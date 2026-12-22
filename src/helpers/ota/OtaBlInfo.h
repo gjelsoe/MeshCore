@@ -27,7 +27,12 @@ struct OtaBlCaps {
   bool     present = false;
   uint16_t apply_abi = 0;    // max .mota format_ver the bootloader can apply
   uint16_t codec_mask = 0;   // bit i set => can apply codec_id i (in-place delta = bit 2)
-  uint8_t  features = 0;     // MOTA_BL_FEAT_* (byte 12; 0 in bootloaders that predate it)
+  uint8_t  features = 0;     // MOTA_BL_FEAT_* (byte 12; 0 in bootloaders that predate it, and in foreign markers)
+  // The marker was found but byte 12 is not ours: another OTAFIX fork (mikecarper's feature/ota-delta-apply)
+  // uses the same magic with byte 12 = storage flags and GPREGRET 0x6B = "install a bootloader". We know a
+  // marker is ours by codec bit 4 (in-place + LZMA), which every bootloader with these features sets and that
+  // fork never does. A foreign marker gets features 0: low staging, 0x6A, codec 2 only.
+  bool     foreign = false;
   // only with MOTA_BL_FEAT_EXT (else 0 / ""):
   uint16_t sd_version = 0;   // SoftDevice the bootloader is built for, e.g. 0x0611 = S140 6.1.1
   uint32_t bl_version = 0;   // (major << 16) | (minor << 8) | patch
@@ -50,6 +55,10 @@ inline OtaBlCaps ota_bl_caps_parse(const uint8_t* img, uint32_t len) {
     c.apply_abi  = (uint16_t)(p[8]  | ((uint16_t)p[9]  << 8));
     c.codec_mask = (uint16_t)(p[10] | ((uint16_t)p[11] << 8));
     c.features   = p[12];
+    if (!(c.codec_mask & (1u << 4))) {          // not our byte 12 (see `foreign`)
+      c.foreign  = c.features != 0;
+      c.features = 0;
+    }
     if ((c.features & MOTA_BL_FEAT_EXT) && i + OTA_BL_MARKER_EXT_LEN <= len) {
       c.sd_version = (uint16_t)(p[16] | ((uint16_t)p[17] << 8));
       c.bl_version = (uint32_t)p[20] | ((uint32_t)p[21] << 8) | ((uint32_t)p[22] << 16) | ((uint32_t)p[23] << 24);

@@ -6,7 +6,10 @@ no longer a user-facing CLI.
 
 > **Credit.** The OTA system is vk496's work (Valentin Kivachuk Burda), from his MeshCore branch
 > [`feature/ota-lora`](https://github.com/vk496/MeshCore/tree/feature/ota-lora) and his pull request to
-> MeshCore. This fork's format 3 and tooling are built on it.
+> MeshCore. This fork's format 3 and tooling are built on it. mikecarper's bootloader branch
+> ([feature/ota-delta-apply](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/feature/ota-delta-apply))
+> is a parallel development with its own marker meanings and bootloader-update package; the page cannot
+> package his bootloaders.
 
 > **Want to build / sign / serve `.mota`?** Use the browser push page [`web/mota_push.html`](web/README.md).
 > The standalone [`motatool`](https://github.com/vk496/motatool) Rust CLI (vk496) is still **format 2**

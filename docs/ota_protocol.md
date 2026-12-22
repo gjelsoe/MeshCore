@@ -10,6 +10,14 @@ where a section names a source file, that file is the authoritative reference fo
 > [`feature/ota-lora`](https://github.com/vk496/MeshCore/tree/feature/ota-lora) and his pull request to
 > MeshCore; the nRF52 in-place apply comes from his `feature/ota-delta-apply` bootloader branch. Format 3, the
 > browser push page and the later fixes in this fork are built on that work.
+>
+> mikecarper has developed vk496's bootloader branch much further in parallel ([`mikecarper/Adafruit_nRF52_Bootloader_OTAFIX` `feature/ota-delta-apply`](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/feature/ota-delta-apply): QSPI, SD and hybrid
+> staging, bootloader updates, Bluetooth DFU recovery, many boards). That bootloader and the OTAFIX bootloader
+> this fork uses are separate developments and **not compatible**: both use the `MOTABLDR` magic, but byte 12
+> (storage flags there, features here), GPREGRET `0x6B` (install a bootloader there, high staging here),
+> GPREGRET2 and the bootloader-update package differ. This firmware treats a marker without codec bit 4 (which
+> that fork never sets) as foreign: features ignored, low staging, plain in-place deltas only (`ota self`:
+> "other OTAFIX fork").
 
 > **Just want to update your node?** See the plain-language [OTA user guide](ota_user_guide.md) — this
 > document is the technical/wire specification.
@@ -265,7 +273,7 @@ only on `ota install` or `ota update`: auto-install and an install nudge leave i
 "bootloader update fetched: install it with `ota install`"). Before approving, the app requires a signature
 by a key in `ota key`, and checks what the bootloader checks again (`OtaBlImage.h`): the vector table (stack in
 RAM, reset handler in the region), the new image's marker (EXT, same board and SoftDevice as the running
-bootloader, `apply_abi` ≥ 3, codec 2, journal) and that it differs from the running bootloader. There is no base
+bootloader, `apply_abi` ≥ 3, codecs 2, 4 and 5, journal) and that it differs from the running bootloader. There is no base
 or workspace check.
 
 The bootloader repeats those checks (and `image_hash`) before it writes anything, clears the approval, and calls

@@ -417,7 +417,8 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
                     (unsigned)(bl.bl_version >> 8) & 0xFF, (unsigned)bl.bl_version & 0xFF, bl.board);
     if (bl.present) snprintf(reply + n, 160 - n, "%s: apply OK (abi=%u codecs=0x%x%s) max delta %uB",
                              bl.board[0] ? "" : " | bootloader", bl.apply_abi, bl.codec_mask,
-                             (bl.features & MOTA_BL_FEAT_JOURNAL) ? ", power-safe" : ", NOT power-safe",
+                             bl.foreign ? ", other OTAFIX fork: plain deltas only"
+                             : (bl.features & MOTA_BL_FEAT_JOURNAL) ? ", power-safe" : ", NOT power-safe",
                              (unsigned)(top > ws ? top - ws : 0));
     else            snprintf(reply + n, 160 - n, " | bootloader: NO mota-apply support (delta install will refuse)");
 #endif

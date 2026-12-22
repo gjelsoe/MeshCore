@@ -8,7 +8,9 @@ install it. (For the technical wire format, see [the OTA protocol spec](ota_prot
 > the firmware side and the original host tooling come from his MeshCore branch
 > [`feature/ota-lora`](https://github.com/vk496/MeshCore/tree/feature/ota-lora) and his pull request to
 > MeshCore, and the nRF52 bootloader apply from his `feature/ota-delta-apply` bootloader branch. Everything
-> here (format 3, the browser push page, the fixes) is built on that work.
+> here (format 3, the browser push page, the fixes) is built on that work. mikecarper has developed the
+> bootloader side much further in his own branch ([`mikecarper/Adafruit_nRF52_Bootloader_OTAFIX` `feature/ota-delta-apply`](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/feature/ota-delta-apply)); his bootloader is a separate development and does
+> not work together with this firmware's advanced features (see the protocol document).
 
 > **Is my node supported?** OTA works on **ESP32** boards (e.g. Heltec V3) and on the **RAK4631** (nRF52,
 > which needs the special MeshCore bootloader). Other boards build fine but can't self-update yet.

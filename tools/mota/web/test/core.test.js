@@ -264,6 +264,8 @@ async function t(name, fn) {
     await assert.rejects(C.buildBootloaderMota({ region: r, seed: null }), /must be signed/);
     await assert.rejects(C.buildBootloaderMota({ region: region('heltec_t096', 0x14, 0x03), seed }), /does not name its board/);
     await assert.rejects(C.buildBootloaderMota({ region: region('heltec_t096', 0x30), seed }), /could not apply OTA/);
+    await assert.rejects(C.buildBootloaderMota({ region: region('heltec_t096', 0x14), seed }), /next bootloader/);
+    await assert.rejects(C.buildBootloaderMota({ region: region('heltec_t096', 0x05, 0x0a), seed }), /another OTAFIX fork/);
     const nomark = region(); nomark[0x90dc] = 0x58;
     await assert.rejects(C.buildBootloaderMota({ region: nomark, seed }), /no OTA marker/);
     const novec = region(); novec.fill(0xff, 0, 8);
