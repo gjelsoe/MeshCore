@@ -48,6 +48,10 @@ namespace ota {
 #define FL_DONE_EVERY_MS     600      // ... this far apart
 #define FL_DONE_HOLD_MS      4000     // fetcher: switch back at the latest this long after the first FL_DONE
 #define FL_RADIO_RETRY_MS    3000     // a refused radio switch (packet on the air) is retried this long
+#ifndef FL_LOG_LEN
+#define FL_LOG_LEN           40       // `ota config fastlane log`: events kept of the last attempt (4 B each)
+#endif
+#define FL_LOG_LINGER_MS     30000    // after an attempt, keep logging handshake messages this long (late ones)
 
 struct FastLanePreset {
   uint32_t freq_khz = 0;   // 0 = off
@@ -104,6 +108,13 @@ public:
   // Handshake or lane in progress (incl. sending FL_DONE and switching back): an install must wait for it.
   bool  busy() const { return _st != IDLE || _on_lane || _restore; }
   const char* last_result() const { return _result; }
+
+  // Timeline of the last attempt, for field debugging (`ota config fastlane log [page]`). One page into `out`
+  // (cap >= 160): "fl log fetcher 42s ago 1/2: REQ>0.0 OFR<3.1 GO>3.2 ACK<3.9 LANE4.1 PNG>4.1 ...". Times are
+  // seconds from the start of the attempt; > sent, < heard; LANE* = switched with packets still queued,
+  // LANE? = the radio refused the switch (retried), BLK+n = blocks received on the lane. Returns the number
+  // of pages (0 = no attempt since boot).
+  uint8_t format_log(char* out, uint16_t cap, uint8_t page, uint32_t now) const;
   const uint8_t* peer() const { return _peer; }
   uint8_t rx_count(uint8_t type) const {
     uint8_t k = (uint8_t)(type - OTA_FL_REQ); return k < 7 ? _rx[k] : 0;
@@ -143,8 +154,35 @@ private:
   FlMsg    _offer;
   const char* _result = "";
 
+  enum LogEv : uint8_t { LOG_TX, LOG_RX, LOG_LANE, LOG_LANE_BUSY, LOG_LANE_REFUSED, LOG_BACK, LOG_STUCK, LOG_BLOCKS };
+  struct LogEntry { uint16_t t_ds; uint8_t ev; uint8_t arg; };   // tenths of a second since _log_t0
+  LogEntry _log[FL_LOG_LEN];
+  uint8_t  _log_n = 0;
+  uint8_t  _log_lost = 0;              // events after the log was full
+  bool     _log_seeder = false;
+  bool     _log_on = false;            // an attempt has been logged since boot
+  uint32_t _log_t0 = 0, _log_last = 0;
+  uint16_t _lane_have0 = 0;            // fetcher: blocks held when PONG came
+  bool     _logged_blocks = false;
+  void log_start(uint32_t now, bool seeder) {
+    _log_on = true; _log_n = 0; _log_lost = 0; _log_seeder = seeder; _log_t0 = now; _log_last = now; _logged_blocks = false;
+  }
+  bool log_open(uint32_t now) const {
+    return _log_on && (_st != IDLE || _on_lane || _restore || (uint32_t)(now - _log_last) < FL_LOG_LINGER_MS);
+  }
+  void log(uint32_t now, uint8_t ev, uint8_t arg) {
+    if (_log_n >= FL_LOG_LEN) { if (_log_lost < 255) _log_lost++; return; }
+    uint32_t ds = (uint32_t)(now - _log_t0) / 100;
+    _log[_log_n].t_ds = (uint16_t)(ds > 0xFFFF ? 0xFFFF : ds); _log[_log_n].ev = ev; _log[_log_n].arg = arg;
+    _log_n++; _log_last = now;
+  }
+  void log_msg(uint32_t now, bool tx, uint8_t type, uint16_t arg) {   // arg: offer code
+    log(now, tx ? LOG_TX : LOG_RX, (uint8_t)((type - OTA_FL_REQ) | ((arg & 0x0F) << 4)));
+  }
+  uint32_t _now = 0;                   // time of the current on_message/loop (send() logs with it)
+
   void send(uint8_t type, const uint8_t* fetcher, const uint8_t* seeder, uint16_t arg = 0);
-  bool switch_to_lane(uint32_t now);
+  bool switch_to_lane(uint32_t now, bool tx_idle = true);
   void back(uint32_t now, const char* why);
   void finish(uint32_t now, const char* why);   // fetcher: FL_DONE (repeated), then back
 };

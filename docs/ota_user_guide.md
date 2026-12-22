@@ -234,6 +234,7 @@ ota config fastlane 869.475 125 5 5   # EU, fastest: ~1 s per 1 KB block (measur
 ota config fastlane 869.475 125 7 5   # EU, more range: ~4x faster than the mesh channel
 ota config fastlane                   # show it, with a short code [a3f1] that must match on both nodes
 ota config fastlane off               # turn it off (default)
+ota config fastlane log               # what happened in the last attempt (run it on both nodes)
 ```
 
 Both sit next to the 869.618 MHz mesh channel without overlapping it. SF5 has less range than SF7; check the

@@ -718,7 +718,13 @@ fetcher[4], seeder[4], tag(2), arg(2); sent **zero-hop**, never relayed, not pas
    with PING/PONG (seen on hardware: requests before the PONG made the attempt fail). No ACK: nobody switches ("neighbour did not confirm the
    switch"). The other seeders' offers expire (20 s). Without an ok offer the transfer stays on the main
    channel and `ota config fastlane` shows why, plus `heard r o g a p q`: how many REQ/OFFER/GO/ACK/PING/PONG
-   this node has received since boot (tells which side misses what).
+   this node has received since boot (tells which side misses what). `ota config fastlane log [page]` shows
+   the timeline of the last attempt on that node, in seconds from its start: `>` sent, `<` heard (`OFR<1.5:2`
+   = an offer with code 2), `LANE` switched (`LANE*` with packets still queued, `LANE?` switch refused and
+   retried), `BLK+n` blocks received on the lane, `BACK` back on the main channel (`STUCK`: the switch back
+   was refused and is retried), then the result. Up to 40 events; handshake messages arriving up to 30 s
+   after the attempt are logged too. Example (fetcher):
+   `REQ>0.0 OFR<1.5 GO>1.5 ACK<2.0 LANE2.0 PNG>2.0 PNG>4.0 PON<4.5 BLK+17@5.0 DON>5.0 … BACK7.5 | done`.
 4. The seeder sends `FL_ACK` twice, 600 ms apart, and switches once the second is out (TX queue empty, at the
    latest 2.5 s): a single lost ACK left the fetcher repeating GO on the main channel to a seeder that had
    already gone (seen on hardware, ~40 s until the retry). The fetcher switches after the first ACK it hears. On the fastlane the fetcher sends `FL_PING` every 2 s; the seeder answers `FL_PONG`. No PONG within

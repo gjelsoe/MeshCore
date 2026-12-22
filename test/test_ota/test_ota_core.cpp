@@ -2570,3 +2570,43 @@ TEST(OtaReview, AFittingAdvertKeepsTheOperatorChosenDownload) {
   EXPECT_EQ(0, memcmp(client.fetchManifestId(), m.merkle_root, 4));
   EXPECT_EQ(0, std::memcmp(store.data(), SIM_MOTA, SIM_MOTA_LEN));
 }
+
+// `ota config fastlane log`: a timeline of the last attempt on both sides, for field debugging
+TEST(OtaFastLane, LogShowsTheTimelineOnBothSides) {
+  char out[160];
+  {
+    FlRig r;
+    EXPECT_EQ(r.ff.fl.format_log(out, sizeof out, 1, g_fl_now), 0);
+    EXPECT_STREQ(out, "fl log: no fastlane attempt since boot");
+    ASSERT_TRUE(fl_until([&] { return r.ff.fl.state() == OtaFastLane::F_ACTIVE; }, 2 * FL_RENDEZVOUS_MS / 500));
+    pump(r.client);
+    fl_step(10);
+    std::string f, s;
+    uint8_t pf = r.ff.fl.format_log(out, sizeof out, 1, g_fl_now); f = out;
+    for (uint8_t p = 2; p <= pf; p++) { r.ff.fl.format_log(out, sizeof out, p, g_fl_now); f += out; }
+    uint8_t ps = r.fs.fl.format_log(out, sizeof out, 1, g_fl_now); s = out;
+    for (uint8_t p = 2; p <= ps; p++) { r.fs.fl.format_log(out, sizeof out, p, g_fl_now); s += out; }
+    printf("  %s\n  %s\n", f.c_str(), s.c_str());
+    ASSERT_GE(pf, 1); ASSERT_GE(ps, 1);
+    EXPECT_EQ(f.rfind("fl log fetcher ", 0), 0u);
+    EXPECT_EQ(s.rfind("fl log seeder ", 0), 0u);
+    for (const char* t : { " REQ>0.0", " OFR<", " GO>", " ACK<", " LANE", " PNG>", " PON<", " BLK+", " DON>", " BACK" })
+      EXPECT_NE(f.find(t), std::string::npos) << t << " missing in " << f;
+    for (const char* t : { " REQ<0.0", " OFR>", " GO<", " ACK>", " LANE", " PNG<", " PON>", " DON<", " BACK" })
+      EXPECT_NE(s.find(t), std::string::npos) << t << " missing in " << s;
+    EXPECT_NE(f.find("| done"), std::string::npos);
+    EXPECT_EQ(f.find(" LANE*"), std::string::npos);   // the rig's queue is always empty
+    for (uint8_t p = 1; p <= pf; p++) { r.ff.fl.format_log(out, sizeof out, p, g_fl_now); EXPECT_LT(strlen(out), 160u); }
+  }
+  {
+    FlRig r; r.fs.drop_type[OTA_FL_PONG] = true;   // the seeder's PONG never arrives on the lane
+    fl_step(2 * FL_RENDEZVOUS_MS / 500);
+    std::string f;
+    uint8_t pf = r.ff.fl.format_log(out, sizeof out, 1, g_fl_now); f = out;
+    for (uint8_t p = 2; p <= pf; p++) { r.ff.fl.format_log(out, sizeof out, p, g_fl_now); f += out; }
+    printf("  %s\n", f.c_str());
+    EXPECT_NE(f.find(" PNG>"), std::string::npos);
+    EXPECT_EQ(f.find(" PON<"), std::string::npos);
+    EXPECT_NE(f.find("| no contact"), std::string::npos);   // the result text, cut at 160 characters
+  }
+}

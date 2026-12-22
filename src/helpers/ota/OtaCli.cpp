@@ -640,6 +640,11 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     } else if (strncmp(p, "fastlane", 8) == 0 && (p[8] == 0 || p[8] == ' ')) {   // faster side channel
       const char* v = p + 8; while (*v == ' ') v++;
       OtaFastLane& fl = c.fastlane;
+      if (strncmp(v, "log", 3) == 0 && (v[3] == 0 || v[3] == ' ')) {   // timeline of the last attempt (debugging)
+        long pg = strtol(v + 3, nullptr, 10);
+        fl.format_log(reply, 160, (uint8_t)(pg < 1 ? 1 : pg > 255 ? 255 : pg), millis());
+        return true;
+      }
       if (*v) {
         if (strncmp(v, "off", 3) == 0) {
           fl.abort(millis()); fl.preset = FastLanePreset(); c.config_dirty = true;
