@@ -2,7 +2,8 @@
 // ReportEngine.cpp
 //
 // Implements load/save, CLI parser and evaluation of script rules.
-// Included directly from MyMesh.cpp — call the four public methods:
+// Compiled as its own translation unit (do NOT #include it from MyMesh.cpp).
+// Entry points used by MyMesh.cpp:
 //
 //   _scriptLoad()                         — from begin()
 //   scriptHandleCommand(arg, reply)        — from handleCommand()
@@ -12,6 +13,8 @@
 #include "ReportEngine.h"
 
 #include "MyMesh.h"
+
+#include <ctype.h>
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //  LOAD / SAVE
@@ -211,6 +214,10 @@ void MyMesh::_scriptSendMessage(const ScriptRule &rule, const char *text) {
 //  EVALUATE RULES  (called from loop() every minute)
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// An at: rule may fire within this many seconds after HH:MM. Must be longer than the
+// 60 s evaluation period, otherwise loop() latency could make a rule miss its minute.
+#define SCRIPT_AT_WINDOW_SECS 120
+
 // forceIdx >= 0: test mode — send only that rule now (0-based), ignoring its enabled flag,
 // interval, at: time and trigger condition. The battery-forwarding check is skipped.
 void MyMesh::_scriptEvaluate(int forceIdx) {
@@ -225,16 +232,23 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
     ScriptRule &r = _scriptRules[i];
     if (!force && !r.enabled) continue;
 
-    // Enforce minimum interval
-    uint32_t effective_interval = max((uint32_t)SCRIPT_MIN_INTERVAL_SECS, r.interval_secs);
-    if (!force && r.last_fired != 0 && (now - r.last_fired) < effective_interval) continue;
+    if (!force) {
+      uint32_t effective_interval = max((uint32_t)SCRIPT_MIN_INTERVAL_SECS, r.interval_secs);
+      uint32_t slack = 0;
 
-    // If at_hour is set, only fire within the correct minute window.
-    // Reuse already-fetched timestamp (now) to avoid a second RTC call.
-    if (!force && r.at_hour != -1) {
-      uint8_t cur_hour = (now % 86400) / 3600;
-      uint8_t cur_minute = (now % 3600) / 60;
-      if (cur_hour != (uint8_t)r.at_hour || cur_minute != (uint8_t)r.at_minute) continue;
+      if (r.at_hour != -1) {
+        // Most recent occurrence of HH:MM (today, or yesterday if not reached yet)
+        uint32_t since = (now % 86400 + 86400 - (r.at_hour * 3600UL + r.at_minute * 60UL)) % 86400;
+        if (since >= SCRIPT_AT_WINDOW_SECS) continue;
+        // Already sent for this occurrence?
+        if (r.last_fired != 0 && r.last_fired <= now && (now - r.last_fired) <= since) continue;
+        // The send time varies within the window, so a daily rule may be slightly
+        // less than 86400 s after the previous send. Without slack it would skip a day.
+        slack = SCRIPT_AT_WINDOW_SECS;
+      }
+
+      // Enforce minimum interval
+      if (r.last_fired != 0 && (now - r.last_fired) + slack < effective_interval) continue;
     }
 
     // Evaluate trigger
@@ -343,7 +357,7 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
     *dst = 0;
 
     _scriptSendMessage(r, buf);
-    r.last_fired = now;
+    if (!force) r.last_fired = now; // a test must not shift the normal schedule
     // last_fired is not persisted to SPIFFS on every fire — it resets on reboot.
     // Worst case: one extra message sent after an unexpected reboot, which is acceptable.
   }
@@ -353,12 +367,12 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
     bool cur = batt_fwd_suspended;
     if (cur != _batt_fwd_last) {
       _batt_fwd_last = cur;
-      char msg[64];
+      char msg[64]; // node name is prepended by _scriptSendMessage()
       uint16_t mv = board.getBattMilliVolts();
       if (cur) {
-        snprintf(msg, sizeof(msg), "%s: Bat fwd SUSPENDED (%umV)", _prefs.node_name, (unsigned)mv);
+        snprintf(msg, sizeof(msg), "Bat fwd SUSPENDED (%umV)", (unsigned)mv);
       } else {
-        snprintf(msg, sizeof(msg), "%s: Bat fwd RESUMED (%umV)", _prefs.node_name, (unsigned)mv);
+        snprintf(msg, sizeof(msg), "Bat fwd RESUMED (%umV)", (unsigned)mv);
       }
       ScriptRule tmp = {};
       tmp.chan_type = _bootConfig.chan_type;
@@ -418,7 +432,97 @@ static const char *_triggerName(ScriptTriggerType t, ScriptReportVar rv) {
   return "?";
 }
 
+// Trigger as entered on the CLI: "bat<3400", "noise>-90" or "report:bat"
+static const char *_triggerText(const ScriptRule &r, char *buf, size_t size) {
+  const char *name = _triggerName(r.trigger, r.report_var);
+  if (r.trigger == TRIGGER_PERIODIC) {
+    snprintf(buf, size, "%s", name);
+  } else {
+    snprintf(buf, size, "%s%d", name, (int)r.trigger_value);
+  }
+  return buf;
+}
+
+// Find an option token (e.g. "@scope:") that starts a word and is outside the quoted
+// message. Returns a pointer to the token, or nullptr.
+static const char *_findOption(const char *s, const char *tok) {
+  bool quoted = false;
+  char prev = ' ';
+  for (; *s; prev = *s++) {
+    if (*s == '"') quoted = !quoted;
+    if (!quoted && (prev == ' ' || prev == '"') && strncmp(s, tok, strlen(tok)) == 0) return s;
+  }
+  return nullptr;
+}
+
+// Parse "@hash:NAME" or "@private:KEY" and advance p past it.
+// Returns nullptr on success, otherwise an error text.
+static const char *_parseChannel(const char *&p, ChanType &type, char *name, size_t name_size) {
+  if (strncmp(p, "@hash:", 6) == 0) {
+    type = CHAN_HASH;
+    p += 6;
+  } else if (strncmp(p, "@private:", 9) == 0) {
+    type = CHAN_PRIVATE;
+    p += 9;
+  } else {
+    return "Err - expected @hash:NAME or @private:KEY";
+  }
+  size_t len = 0;
+  bool hex = true;
+  while (*p && *p != ' ') {
+    if (len + 1 >= name_size) return "Err - channel name/key too long";
+    if (!isxdigit((unsigned char)*p)) hex = false;
+    name[len++] = *p++;
+  }
+  name[len] = 0;
+  if (len == 0) return "Err - empty channel name/key";
+  if (type == CHAN_PRIVATE && (len != 32 || !hex)) return "Err - private key must be 32 hex chars";
+  return nullptr;
+}
+
+// Parse the optional @scope:NAME option into dest (left untouched if not present).
+static void _parseScope(const char *s, char *dest, size_t dest_size) {
+  const char *t = _findOption(s, "@scope:");
+  if (!t) return;
+  t += 7;
+  size_t i = 0;
+  while (*t && *t != ' ' && *t != '"' && i < dest_size - 1)
+    dest[i++] = *t++;
+  dest[i] = 0;
+}
+
+// Copy the quoted message into dest. Returns false if there is no quoted message.
+static bool _parseQuoted(const char *s, char *dest, size_t dest_size) {
+  s = strchr(s, '"');
+  if (!s) return false;
+  s++;
+  size_t i = 0;
+  while (*s && *s != '"' && i < dest_size - 1)
+    dest[i++] = *s++;
+  dest[i] = 0;
+  return true;
+}
+
+// Parse exactly "H:MM" / "HH:MM", terminated by space, quote or end of string.
+static bool _parseTime(const char *s, int8_t &hour, int8_t &minute) {
+  int v[2] = { 0, 0 };
+  for (int k = 0; k < 2; k++) {
+    int digits = 0;
+    while (isdigit((unsigned char)*s) && digits < 2) {
+      v[k] = v[k] * 10 + (*s++ - '0');
+      digits++;
+    }
+    if (digits == 0 || (k == 1 && digits != 2)) return false;
+    if (k == 0 && *s++ != ':') return false;
+  }
+  if ((*s && *s != ' ' && *s != '"') || v[0] > 23 || v[1] > 59) return false;
+  hour = (int8_t)v[0];
+  minute = (int8_t)v[1];
+  return true;
+}
+
 void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sender) {
+  char trig_buf[16]; // scratch buffer for _triggerText()
   bool is_remote = (sender != NULL); // Check if commands are from Serial (ClientInfo = NULL).
   while (*arg == ' ')
     arg++; // skip leading spaces
@@ -440,7 +544,7 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
         if (r.at_hour != -1) snprintf(at_buf, sizeof(at_buf), " at:%02d:%02d", r.at_hour, r.at_minute);
         const char *ct = r.chan_type == CHAN_HASH ? "hash" : "private";
         Serial.printf("%d:%s %s/%us%s @%s:%s%s%s%s \"%s\"\n", i + 1, r.enabled ? "on" : "off",
-                      _triggerName(r.trigger, r.report_var), r.interval_secs, at_buf, ct, r.chan_name,
+                      _triggerText(r, trig_buf, sizeof(trig_buf)), r.interval_secs, at_buf, ct, r.chan_name,
                       r.zero_hop ? " @zerohop" : "", r.scope_name[0] ? " @scope:" : "",
                       r.scope_name[0] ? r.scope_name : "", r.message);
       }
@@ -463,7 +567,7 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
         if (r.at_hour != -1) snprintf(at_buf, sizeof(at_buf), " at:%02d:%02d", r.at_hour, r.at_minute);
         const char *dct = r.chan_type == CHAN_HASH ? "hash" : "private";
         snprintf(reply, 160, "%d:%s %s/%us%s @%s:%s%s%s%s \"%s\"", idx + 1, r.enabled ? "on" : "off",
-                 _triggerName(r.trigger, r.report_var), r.interval_secs, at_buf, dct, r.chan_name,
+                 _triggerText(r, trig_buf, sizeof(trig_buf)), r.interval_secs, at_buf, dct, r.chan_name,
                  r.zero_hop ? " @zerohop" : "", r.scope_name[0] ? " @scope:" : "",
                  r.scope_name[0] ? r.scope_name : "", r.message);
         return;
@@ -520,7 +624,7 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
         }
 
         len += snprintf(reply + len, 160 - len, "%d:%s %s/%u %s%s%s\n", i + 1, r.enabled ? "on" : "off",
-                        _triggerName(r.trigger, r.report_var), r.interval_secs, chan_buf, at_buf, sc_buf);
+                        _triggerText(r, trig_buf, sizeof(trig_buf)), r.interval_secs, chan_buf, at_buf, sc_buf);
 
         if (len >= 155) break;
       }
@@ -573,6 +677,13 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
     int idx = atoi(arg + 5) - 1;
     if (idx < 0 || idx >= (int)_scriptRuleCount) {
       snprintf(reply, 160, "Err - invalid index (1..%d)", (int)_scriptRuleCount);
+      return;
+    }
+    const ScriptRule &r = _scriptRules[idx];
+    bool is_temp = r.trigger == TRIGGER_TEMP_BELOW || r.trigger == TRIGGER_TEMP_ABOVE ||
+                   (r.trigger == TRIGGER_PERIODIC && r.report_var == REPORT_TEMP);
+    if (is_temp && isnan(board.getMCUTemperature())) {
+      strcpy(reply, "Err - no temperature sensor, nothing sent");
       return;
     }
     _scriptEvaluate(idx);
@@ -652,88 +763,35 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
     while (*p && *p != ' ')
       p++; // skip past the number
 
-    // Parse channel: @hash:NAME or @private:KEY
-    // Skip optional at:HH:MM token if it appears before the channel
+    // Options may appear in any order; at: is also accepted before the channel
     while (*p == ' ')
       p++;
+    const char *opts = p;
     if (strncmp(p, "at:", 3) == 0) {
       while (*p && *p != ' ')
-        p++; // skip past at:HH:MM
+        p++;
       while (*p == ' ')
         p++;
     }
-    if (*p != '@') {
-      strcpy(reply, "Err - expected @hash:NAME or @private:KEY");
-      return;
-    }
-    p++;
-    if (strncmp(p, "hash:", 5) == 0) {
-      r.chan_type = CHAN_HASH;
-      p += 5;
-    } else if (strncmp(p, "private:", 8) == 0) {
-      r.chan_type = CHAN_PRIVATE;
-      p += 8;
-    } else {
-      strcpy(reply, "Err - expected @hash:NAME or @private:KEY");
-      return;
-    }
-    // Channel name/key runs until next space
-    int ci = 0;
-    while (*p && *p != ' ' && ci < (int)sizeof(r.chan_name) - 1) {
-      r.chan_name[ci++] = *p++;
-    }
-    r.chan_name[ci] = 0;
-    if (ci == 0) {
-      strcpy(reply, "Err - empty channel name/key");
+
+    // Parse channel: @hash:NAME or @private:KEY
+    const char *err = _parseChannel(p, r.chan_type, r.chan_name, sizeof(r.chan_name));
+    if (err) {
+      strcpy(reply, err);
       return;
     }
 
-    // Parse optional @zerohop token
-    if (strstr(p, "@zerohop")) r.zero_hop = true;
+    if (_findOption(p, "@zerohop")) r.zero_hop = true;
+    _parseScope(p, r.scope_name, sizeof(r.scope_name));
 
-    // Parse optional @scope:NAME token anywhere in remaining input
-    {
-      const char *scope_tok = strstr(p, "@scope:");
-      if (scope_tok) {
-        scope_tok += 7; // skip "@scope:"
-        int si = 0;
-        while (*scope_tok && *scope_tok != ' ' && *scope_tok != '"' && si < (int)sizeof(r.scope_name) - 1) {
-          r.scope_name[si++] = *scope_tok++;
-        }
-        r.scope_name[si] = 0;
-      }
+    const char *at_tok = _findOption(opts, "at:");
+    if (at_tok && !_parseTime(at_tok + 3, r.at_hour, r.at_minute)) {
+      strcpy(reply, "Err - invalid time, use at:HH:MM (00:00-23:59 UTC)");
+      return;
     }
 
-    // Parse optional at:HH:MM — search in the full remaining arg string
-    // before parsing the message, so p still covers the whole tail.
-    // Use " at:" prefix to avoid false matches inside channel names.
-    {
-      const char *at_tok = strstr(p, " at:");
-      if (at_tok) {
-        at_tok += 4; // skip " at:"
-        int hh = atoi(at_tok);
-        const char *colon = strchr(at_tok, ':');
-        int mm = colon ? atoi(colon + 1) : 0;
-        if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
-          r.at_hour = (int8_t)hh;
-          r.at_minute = (int8_t)mm;
-        }
-      }
-    }
-
-    // Parse optional message template (quoted)
-    const char *msg = strchr(p, '"');
-    if (msg) {
-      msg++; // skip opening quote
-      int mi = 0;
-      while (*msg && *msg != '"' && mi < (int)sizeof(r.message) - 1) {
-        r.message[mi++] = *msg++;
-      }
-      r.message[mi] = 0;
-    } else {
-      // Default template if none provided
-      strcpy(r.message, "{value}{unit}");
-    }
+    // Optional quoted message template
+    if (!_parseQuoted(p, r.message, sizeof(r.message))) strcpy(r.message, "{value}{unit}");
 
     _scriptRules[_scriptRuleCount++] = r;
     _scriptRulesDirty = true; // deferred save — avoids blocking CLI on nRF52
@@ -741,7 +799,7 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
     if (r.at_hour != -1) snprintf(at_reply, sizeof(at_reply), " at:%02d:%02d", r.at_hour, r.at_minute);
     const char *ctype_str = r.chan_type == CHAN_HASH ? "hash" : "private";
     snprintf(reply, 160, "OK - rule %d added: %s/%us%s @%s:%s%s%s", (int)_scriptRuleCount,
-             _triggerName(r.trigger, r.report_var), r.interval_secs, at_reply, ctype_str, r.chan_name,
+             _triggerText(r, trig_buf, sizeof(trig_buf)), r.interval_secs, at_reply, ctype_str, r.chan_name,
              r.scope_name[0] ? " @scope:" : "", r.scope_name[0] ? r.scope_name : "");
     return;
   }
@@ -773,69 +831,35 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
 
     if (strncmp(sub, "set ", 4) == 0) {
       const char *p = sub + 4;
-      memset(&_bootConfig, 0, sizeof(_bootConfig));
+      BootConfig cfg; // parsed separately, so a typo does not wipe the existing config
+      memset(&cfg, 0, sizeof(cfg));
 
-      // Parse @zerohop
-      if (strstr(p, "@zerohop")) _bootConfig.zero_hop = true;
-
-      // Parse @scope:NAME
-      const char *scope_tok = strstr(p, "@scope:");
-      if (scope_tok) {
-        scope_tok += 7;
-        int si = 0;
-        while (*scope_tok && *scope_tok != ' ' && *scope_tok != '"' &&
-               si < (int)sizeof(_bootConfig.scope_name) - 1) {
-          _bootConfig.scope_name[si++] = *scope_tok++;
-        }
-        _bootConfig.scope_name[si] = 0;
-      }
-
-      // Parse channel: @hash:NAME or @private:KEY
       while (*p == ' ')
         p++;
-      if (*p != '@') {
-        strcpy(reply, "Err - expected @hash:NAME or @private:KEY");
-        return;
-      }
-      p++;
-      if (strncmp(p, "hash:", 5) == 0) {
-        _bootConfig.chan_type = CHAN_HASH;
-        p += 5;
-      } else if (strncmp(p, "private:", 8) == 0) {
-        _bootConfig.chan_type = CHAN_PRIVATE;
-        p += 8;
-      } else {
-        strcpy(reply, "Err - expected @hash:NAME or @private:KEY");
-        return;
-      }
-      int ci = 0;
-      while (*p && *p != ' ' && ci < (int)sizeof(_bootConfig.chan_name) - 1) {
-        _bootConfig.chan_name[ci++] = *p++;
-      }
-      _bootConfig.chan_name[ci] = 0;
-      if (ci == 0) {
-        strcpy(reply, "Err - empty channel name/key");
+      const char *err = _parseChannel(p, cfg.chan_type, cfg.chan_name, sizeof(cfg.chan_name));
+      if (err) {
+        strcpy(reply, err);
         return;
       }
 
-      // Parse message
-      while (*p == ' ')
-        p++;
-      if (*p == '"') {
-        p++;
-        int mi = 0;
-        while (*p && *p != '"' && mi < (int)sizeof(_bootConfig.message) - 1) {
-          _bootConfig.message[mi++] = *p++;
+      if (_findOption(p, "@zerohop")) cfg.zero_hop = true;
+      _parseScope(p, cfg.scope_name, sizeof(cfg.scope_name));
+
+      if (!_parseQuoted(p, cfg.message, sizeof(cfg.message))) {
+        // Unquoted message: skip leading options, the rest is the message
+        while (*p == ' ')
+          p++;
+        while (strncmp(p, "@zerohop", 8) == 0 || strncmp(p, "@scope:", 7) == 0) {
+          while (*p && *p != ' ')
+            p++;
+          while (*p == ' ')
+            p++;
         }
-        _bootConfig.message[mi] = 0;
-      } else if (*p) {
-        strncpy(_bootConfig.message, p, sizeof(_bootConfig.message) - 1);
-        _bootConfig.message[sizeof(_bootConfig.message) - 1] = 0;
-      } else {
-        strcpy(_bootConfig.message, "Rebooted");
+        strncpy(cfg.message, *p ? p : "Rebooted", sizeof(cfg.message) - 1);
       }
 
-      _bootConfig.enabled = true;
+      cfg.enabled = true;
+      _bootConfig = cfg;
       _scriptRulesDirty = true;
       const char *ct = _bootConfig.chan_type == CHAN_HASH ? "hash" : "private";
       snprintf(reply, 160, "OK - boot set: @%s:%s%s \"%s\"", ct, _bootConfig.chan_name,

@@ -28,7 +28,7 @@ report add <trigger> /<interval> @<channel> [at:HH:MM] [@scope:<region>] [@zeroh
 | `@zerohop` | Optional — send to direct neighbors only, no flood — see [Zero-Hop](#zero-hop) |
 | `[message]` | Optional message template — see [Template Tokens](#template-tokens). Defaults to `{value}{unit}` if omitted |
 
-The `at:`, `@scope:` and `@zerohop` tokens are optional and can appear in any order after the channel.
+The `at:`, `@scope:` and `@zerohop` tokens are optional and can appear in any order after the channel. `at:` may also be placed before the channel.
 
 ---
 
@@ -83,7 +83,7 @@ report clear
 
 ### `report test <n>`
 
-Sends rule `n` immediately, regardless of whether it is enabled, its trigger condition, interval or `at:` time. Only that rule is sent; other rules are not evaluated. The message contains the current measured value. The rule's interval timer is restarted. If the target has no temperature sensor, a temperature rule sends nothing. Useful for verifying channel setup and message formatting.
+Sends rule `n` immediately, regardless of whether it is enabled, its trigger condition, interval or `at:` time. Only that rule is sent; other rules are not evaluated. The message contains the current measured value. The normal schedule of the rule is not affected. If the target has no temperature sensor, a temperature rule returns an error and sends nothing. Useful for verifying channel setup and message formatting.
 
 ```
 report test 1
@@ -163,7 +163,7 @@ When using `at:`, set the interval to `86400` (24 hours) to fire once per day:
 report add report:bat /86400 at:08:00 @hash:alertchan "Bat: {value}{unit}"
 ```
 
-The rule engine evaluates every 60 seconds, so the fire window is within ±1 minute of the specified time.
+The rule engine evaluates every 60 seconds, so the message is normally sent within about a minute after the specified time, and at most 2 minutes after. It is sent at most once per day. An invalid time such as `at:25:00` is rejected.
 
 `at:` can be combined with condition triggers to create a daily check at a specific time:
 
@@ -188,7 +188,7 @@ Sends to a public hashtag channel. The channel name must be entered **without** 
 
 ### Private channel (`@private:hexkey`)
 
-Sends to a key-protected private channel. The key is a 32-character hex string (16 raw bytes), as shown in the companion app channel settings.
+Sends to a key-protected private channel. The key is a 32-character hex string (16 raw bytes), as shown in the companion app channel settings. Keys of any other length, or with non-hex characters, are rejected.
 
 ```
 @private:b8da52900c881c97aea2ca8327681411
