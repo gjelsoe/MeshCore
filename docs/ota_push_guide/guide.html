@@ -152,7 +152,8 @@ and it re-attaches if the node reports that it stopped serving. The log tells yo
 <div class="box"><b>Keep the page open, or hand the update over</b>
 With <i>Send update request</i>, the update is read from your computer while it travels through the mesh, so keep
 the page open and the computer awake until the nodes have the whole update. If the page is closed by accident,
-open it again, build the same package and start serving again; the nodes continue where they left off. Don't want
+open it again, build the same package and start serving again; the nodes continue where they left off. The USB node
+stops offering the update by itself within about a minute after the page is closed. Don't want
 to wait? Use <i>Hand over to the USB node</i> instead (see below).</div>
 
 <h2>Step 3 · Nodes to update</h2>
@@ -261,7 +262,8 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
     default 10 % of what the node may transmit). Small updates are hardly affected, but a large one is spread out
     and can take a few hours. For a planned update you can lift the limit on the nodes involved with
     <code>ota config airtime off</code>, and set it back with <code>ota config airtime 10</code>.
-    <code>ota config airtime</code> shows the current share and how much is left.</li>
+    <code>ota config airtime</code> shows the current share and how much is left. A node never uses more than about
+    a minute of saved-up airtime in one go.</li>
   <li><b>Bootloader updates (nRF52 repeater or sensor).</b> Choose the bootloader's <code>.hex</code> or
     <code>update-*.uf2</code> as <i>New firmware</i> and leave the installed firmware empty; the summary then
     says <i>Bootloader (nRF52)</i> with the board and SoftDevice. It must be signed. Only nodes whose bootloader can
@@ -307,7 +309,8 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
     update, run <code>ota config airtime off</code> on the USB node and the nodes being updated (and turn it back
     on afterwards).</td></tr>
   <tr><td>Fastlane is not used</td><td>Run <code>ota config fastlane</code> on the node being updated:
-    <code>last:</code> tells why (for example "settings differ" or "neighbour has no fastlane"). The code in
+    <code>last:</code> tells why (for example "settings differ", "neighbour has no fastlane" or that the neighbour is
+    busy with another node; it is tried up to 3 times). The code in
     brackets must be the same on both nodes, and the two must hear each other directly. The update still goes
     through on the normal channel.</td></tr>
   <tr><td>Requests never arrive where repeaters use regions</td><td>Set the same <code>ota config region
@@ -330,7 +333,8 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
     "bootloader update fetched: install it with <code>ota install</code>". Run that command on the node.</td></tr>
   <tr><td><code>ota install</code> of a bootloader is refused</td><td><code>ota status</code> says why, for example
     "bootloader is for another board or SoftDevice" (build the bootloader for that board),
-    "already running this bootloader", or "a bootloader update must be signed".</td></tr>
+    "already running this bootloader", or "a bootloader update must be signed". "older than this bootloader": if you
+    really want to go back, run <code>ota install force</code>.</td></tr>
 </table>
 
 <div class="keep"><h2>Checklist</h2>

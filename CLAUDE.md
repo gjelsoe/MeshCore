@@ -1,4 +1,4 @@
-# CLAUDE.md — gjelsoe/MeshCore, OTA_Test branch
+# CLAUDE.md — gjelsoe/MeshCore, Dev-PS19-LOTA branch
 
 Context for Claude Code. This file covers the **OTA-over-LoRa** work on this branch (merged from vk496's
 `feature/ota-lora` into the fork, then extended). The rest of the fork (packet filter, report engine,
@@ -9,13 +9,17 @@ cron, region flags, …) follows the same conventions below.
 - Chat may be in Danish; **code comments, docs and commit messages in English**.
 - Practical, incremental changes over large refactors. Say plainly when something is untested on hardware.
 - **Never push.** The maintainer pushes to GitHub himself when a change is ready.
-- Deliver changes as **changed files with their paths** (+ a patch), not whole-repo packages.
+- Deliver changes as **changed files with their paths** (zip) plus a **git bundle** on top of the pushed branch, not
+  whole-repo packages. No patch file unless asked.
+- Version strings: test builds are named `...-DEV-...`; `pio_endf.py` takes the first `N.N(.N)` in the string
+  as the firmware version, and a string without one = 0 = unknown (versions are then not compared).
 - This branch is a merge of upstream OTA work into the fork: fork files that both sides touch
   (`src/Mesh.cpp`, `src/Mesh.h`, `src/helpers/CommonCLI.*`, `platformio.ini`) must be **edited in place**,
   never replaced by an upstream copy (that silently drops fork changes). Files under `src/helpers/ota/` and
   `tools/mota/` are OTA-only and can be changed freely.
 - OTA prefs persist through the fork's `ConfigSerializer` (`OtaPrefs` section in `CommonCLI.h`, keys
-  `fetch install ckpt adv hops push host serve keys k0..k3`). A 32-byte key is stored as one hex entry per key
+  `fetch install ckpt adv hops push host serve region air flf flb fls flc fla keys k0..k3`). A 32-byte key is
+  stored as one hex entry per key
   (the serializer's token limit is 128 chars).
 
 ## Merged from MeshCore-Dev-PS18 (2026-11-14)
@@ -34,27 +38,34 @@ editor, `SensorManager::powersaving_enabled`, FUNDING.yml (IoTThinks).
 
 | What | Where |
 |---|---|
-| Spec (format v3, LoRa protocol, nudge §8.7, host §8.8, prev-delta + `serve delta` §8.9, bootloader §12) | `docs/ota_protocol.md` |
+| Spec (format v3, LoRa protocol, nudge §8.7, host §8.8, prev-delta + `serve delta` §8.9, region §8.10, airtime §8.11, fastlane §8.12, bootloader §12) | `docs/ota_protocol.md` |
 | User guide (CLI) | `docs/ota_user_guide.md` |
 | Engine (discovery, fetch, serve, swarm, one-shot/nudge, hosting, sources) — portable, no crypto | `src/helpers/ota/OtaManager.{h,cpp}` |
 | Device glue: stores, gates (trust / nudge / fit / base), apply, self-serve | `OtaContext.{h,cpp}`, `OtaSelf.cpp`, `OtaApply.cpp`, `OtaStoreFlash{Esp32,Nrf52}.cpp` |
+| Fastlane handshake (portable) / OTA airtime bucket / OTA region scope | `OtaFastLane.{h,cpp}` / `OtaAirtime.h` / `OtaRegion.h` |
+| Autofetch fit verdict | `OtaFit.h` |
+| Bootloader marker / bootloader image checks (codec 5) | `OtaBlInfo.h` / `OtaBlImage.h` |
 | CLI (`ota …`) | `src/helpers/ota/OtaCli.cpp` |
 | LZMA unwrap (codec 3), LzmaDec from 7-Zip 26.06 (public domain) | `OtaLzma.{h,cpp}`, `src/helpers/ota/lzma/` |
-| Previous delta re-served from the running slot (ESP32) | `OtaTailSource.{h,cpp}` |
+| LZMA check for codec 4; `lzma/ota_lzma.{c,h}` is byte-identical with the bootloader's copy | `OtaInplaceLzma.{h,cpp}` |
+| Previous delta re-served (ESP32: running slot; nRF52: staging area) | `OtaTailSource.{h,cpp}` |
 | USB/WiFi folder seeder protocol | `MotaSeederProto.h`, `MotaSourceSerial.cpp`, `FolderMotaStore.cpp` |
 | nRF52 flash layout (must match the bootloader byte for byte) | `OtaFlashLayout_nrf52.h`, `OtaBlInfo.h` |
 | Mesh integration (loop: boot resume, host adopt, `host_step`, tail open, auto-install) | `src/Mesh.cpp` |
 | Python reference (`.mota` build/verify, LZMA wrap) | `tools/mota/motalib.py` |
 | EndF trailer post-build script (ESP32 `.bin`, nRF52 `.hex`; installs `intelhex` if missing) | `tools/mota/pio_endf.py` |
 | Browser push page (single file, built from `src/` + `vendor/`) | `tools/mota/web/` → `mota_push.html` |
-| Rust packager/seeder (separate repo, keep byte-identical with motalib) | github.com/vk496/motatool |
+| Rust packager/seeder by vk496: **format 2 only**, refused by this firmware (use the push page) | github.com/vk496/motatool |
 
 ## Key design points
 
 - **Format v3**: fixed 233-byte manifest, 8-byte merkle digests, signed `payload_hash`. Codecs:
   0 full, 1 detools sequential (CRLE), 2 detools in-place (nRF52), 3 = codec 1's patch wrapped in
-  "LZMA alone" (lc0 lp0 pb0, 4 KB dict, real size in header bytes 5..12). ESP32 accepts 0/1/2/3;
-  nRF52 accepts 0/2 (its bootloader decodes CRLE only). Packagers pick the smaller of CRLE and LZMA.
+  "LZMA alone" (lc0 lp0 pb0, 4 KB dict, real size in header bytes 5..12), 4 = codec 2's patch wrapped the same way,
+  5 = nRF52 bootloader image. ESP32 installs 0/1/2/3. nRF52 installs 2, plus 4 and 5 when its bootloader's `MOTABLDR`
+  marker says so (`ota self`: `codecs=0x34`); 5 only on repeater/sensor builds, only signed, and only installed by
+  `ota install` / `ota update`. An older bootloader needs `ota install force`. Packagers pick the smaller of CRLE
+  and LZMA.
 - **Gates** (`OtaContext.cpp`): `ota_trust_gate` = signed + signer in `ota key` + signature verifies.
   `ota_manifest_gate` (nudge) = trust **plus** "a delta must be for this node's firmware". `ota_fit_check`
   (autofetch) = right base, not the image we run, not older. `ota host` uses the **trust gate only** —
@@ -68,6 +79,13 @@ editor, `SensorManager::powersaving_enabled`, FUNDING.yml (IoTThinks).
   Opened once the boot guard has confirmed the image. `ota status` shows `prev-delta:<mid>`.
 - **`ota config serve delta`**: hide the node's own full image (not even its manifest) and don't re-seed full
   downloads; deltas, hosted motas and an attached folder are still offered. Default `all`.
+  On nRF52 the container survives in the staging area until something new is staged. `ota prev off` stops serving it
+  until reboot.
+- **Swarm on the main channel**: fetchers keep blocks others asked for (`shared:n` in `ota status`), and hold their
+  next request while a holder's fragment train is on the air (`OtaManager`, "fragment-train wait", §8.6). Active only
+  once `set_packet_ms` was called, so tests that don't set it behave as before.
+- **Fastlane**: operator-started transfers between two direct neighbours move to a side channel. Never autofetch.
+- **Airtime**: `air` (main channel, 60 s burst cap) and `lane_air` (fastlane, default 100 % = no limit).
 - **Serial seeder on the console port**: the page only writes console lines after an 800 ms quiet gap
   (the node drops console bytes while waiting for a seeder reply); replies are paced in 128 B slices and the
   node reads in 192 B chunks (`MOTA_SEEDER_READ_CHUNK`) because ESP32-S3 HWCDC has a 256 B RX buffer.
@@ -83,7 +101,8 @@ editor, `SensorManager::powersaving_enabled`, FUNDING.yml (IoTThinks).
 Native OTA tests (no hardware). With PlatformIO and network: `pio test -e native -f test_ota`.
 Offline, the same sources build with g++ + googletest (see `[env:native]` `build_src_filter` in
 `platformio.ini` for the list; compile `detools.c` and `lzma/LzmaDec.c` as C). Suites:
-`test_ota_core` (transfer, swarm, nudge, host, tail, serve modes), `test_ota_flashplan` (nRF52 layout),
+`test_ota_core` (transfer, swarm, fragment trains, nudge, host, tail, serve modes, airtime, folder link, fastlane),
+`test_ota_blimage` (bootloader images), `test_ota_flashplan` (nRF52 layout),
 `test_ota_lzma` (unwrap vectors from `tools/mota/gen_lzma_vectors.py`).
 
 Web page:
@@ -94,21 +113,33 @@ node tools/mota/web/test/page.test.js <fixtures>              # Playwright E2E a
 ```
 Fixtures dir: `esp_old.bin esp_new.bin nrf_old.bin nrf_new.bin nrf_old.hex nrf_new.hex key.hex` plus motatool
 references `mt_full.mota`, `mt_seq.mota` (**`--compress crle`** — the byte-identity test selects CRLE),
-`mt_ip.mota`. The tests write `js_*.mota` / `page_lzma.mota` there for cross-checks with `motalib.py verify`.
+`mt_ip.mota`. motatool writes format 2, so make the references with `motalib.py` + detools 0.53. The tests write `js_*.mota` / `page_lzma.mota` there for cross-checks with `motalib.py verify`.
 
 Practice used on this branch: for each fix, add a test that fails on the old code (mutation check),
 and say which parts were only syntax-checked (ESP32/nRF52 glue can't be compiled without the platforms).
 
 ## Status
 
-Verified on hardware (Heltec V4 pair): page → `ota folder on` → nudge → signed manifest gate → 26-block
-delta transfer → install → reboot on the new version; an interrupted download continued later from where it
-stopped (20/26); the serial seeder fixes (quiet gating, 192 B reads). `ota host` was tried and exposed the
-trust-gate bug (fixed since).
+Verified on hardware: page → nudge → delta → install on Heltec V4 (codec 3) and T096 (codec 4); bootloader update
+over OTA on T096 (0.9.2 → 0.9.3); a delta over several hops; fastlane between two Heltec V4 (55 blocks in ~2 min at
+SF7); power loss during an nRF52 delta install (older journal bootloader); autofetch of the prev-delta from a
+confirmed ESP32 node; an interrupted download continued later.
 
-Not yet verified on hardware: the base/fit refusal fixes; LZMA (codec 3) apply on device; `ota host`
-hand-over after the trust-gate fix; previous-delta re-serve; `serve delta`; nRF52 (T096) delta from
-`.uf2`/`.zip` and apply with the patched bootloader.
+Not yet verified on hardware: sharing between two fetchers of the same board type (and with it the fragment-train
+wait and `shared:n`); bootloader refusals (same again, other board, older / `install force`); power loss during a
+codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
+2026-12-23" below.
+
+## Changes 2026-12-23 (host-tested only)
+
+- Main channel: fragment-train wait; `shared:n`; at most 60 s of saved-up OTA airtime in one go.
+- Autofetch: switching it on asks all known sources again; `ota ls` shows `[skipped: <why>]`.
+- Fastlane: first PING after 0.8 s (the seeder follows 600 ms after the fetcher); `BACK?`; one neighbour's refusal
+  neither stops the REQ repeats nor blocks the next attempts; a busy seeder answers "busy" (it was silent);
+  `ota config fastlane airtime <pct>` (pref `fla`).
+- `ota prev [off]`; `ota install force`; an older bootloader is refused by the app (the bootloader does not check).
+- Folder link: an idle folder is probed every 30 s (`SerialMotaSource::keepalive`), so a closed page or pulled cable
+  detaches it within ~45 s; the page sends `ota folder off` on close and re-attaches after the computer slept.
 
 ## Review 2026-11-14 (fixed)
 
@@ -159,7 +190,7 @@ hand-over after the trust-gate fix; previous-delta re-serve; `serve delta`; nRF5
   with `monitor_filters = esp32_exception_decoder` and the matching `firmware.elf`.
 - Hosted mota is not dropped automatically when the host itself is reflashed over USB (idea: remember the
   host's body hash when hosting starts; don't re-adopt after a different firmware boots).
-- Previous-delta re-serve for nRF52: depends on whether the OTAFIX bootloader keeps the staged container.
 - Possible: install/download time window for automatic updates (operators always bypass it).
 - Possible: small random TX delay for origin OTA answers on multi-hop links (hidden-node collisions).
-- motatool (Rust) has `--compress auto|crle|lzma`; it has no `ota host`/uf2/zip support (page only).
+- With only refusing (or no) fastlane neighbours an attempt holds the block requests ~15 s, up to 3 times.
+- Fetchers share blocks only inside the 4 KB flash unit each is filling, so nodes far apart in progress share little.

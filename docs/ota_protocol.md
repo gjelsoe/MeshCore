@@ -274,7 +274,9 @@ only on `ota install` or `ota update`: auto-install and an install nudge leave i
 by a key in `ota key`, and checks what the bootloader checks again (`OtaBlImage.h`): the vector table (stack in
 RAM, reset handler in the region), the new image's marker (EXT, same board and SoftDevice as the running
 bootloader, `apply_abi` ≥ 3, codecs 2, 4 and 5, journal) and that it differs from the running bootloader. There is no base
-or workspace check.
+or workspace check. The app also refuses a bootloader with a lower `bl_version` than the running one, unless the
+operator types `ota install force` (skipped when either version is 0 = unknown); force skips no other check.
+The bootloader itself does not compare versions.
 
 The bootloader repeats those checks (and `image_hash`) before it writes anything, clears the approval, and calls
 `SD_MBR_COMMAND_COPY_BL` with the staged image. The MBR finishes the copy across a power cut (its parameter page)
@@ -556,6 +558,18 @@ be needlessly slow and centralized. Mitigations (all in `OtaManager`, reusing th
     node lingers as a seeder until the operator applies.)
   - **Partial re-serve during the transfer.** A still-fetching node serves the **DATA** of blocks it already
     holds (not proofs — it may lack sibling leaves), so peers can source bytes from it, not only the origin.
+- **Fragment-train wait.** A holder answers a REQ with a train of packets (up to 6 `OTA_DATA`, then the
+  `OTA_PROOF`). Two fetchers of one holder do not always hear each other, and listen-before-talk does not see the
+  gap between two fragments, so a REQ sent into that gap collides with the next fragment. A fetcher on the main
+  channel therefore works out how long the train it hears still lasts and holds its next REQ and `OTA_REQ_PROOF`
+  until it is over: the packets left come from the REQ's want mask (whole block if the REQ was not heard) and
+  `frag_off`, each counted as one full packet's raw airtime + `OTA_TRAIN_GAP_MS` (50). The proof ends the wait.
+  A REQ heard on its own holds the channel for two packets. After a train, or while another fetcher was active
+  recently, a random spread (2 packets, at least 500 ms) follows, so not everyone who heard the train end
+  starts at the same instant. A REQ is held for at most `OTA_TRAIN_MAX_PKTS` (16) packets, so a busy channel
+  slows a fetcher but cannot starve it. A lone fetcher hears no trains but its own answers (one ends when its
+  block is complete) and is not slowed down. Not used on the fastlane (one fetcher only).
+  `ota status` counts the blocks that came with someone else's request: `shared:n`.
 - **Serve de-dup.** A holder about to serve a block it just overheard *another* holder broadcast suppresses
   its own send (`OTA_SERVE_SUPPRESS_MS`), so multiple sources of one mota don't duplicate-broadcast it.
 
@@ -617,6 +631,10 @@ The browser page's *Hand over to the USB node* sends `ota host <mid>` and the `o
 the serial source fails at once instead of waiting out its timeout (one probe every `MOTA_SEEDER_PROBE_MS`,
 15 s); the node then detaches the folder, re-announces, and prints `OTA folder detached: ...` on the console.
 The push page attaches again when it sees that line. A reply with an error status counts as an answer.
+A folder nobody asks for is noticed too: after `MOTA_SEEDER_IDLE_MS` (30 s) without a transaction the node sends
+one small `COUNT` request itself, and while that stays unanswered the next every `MOTA_SEEDER_RETRY_MS` (2 s), so
+the folder is gone about 45 s after its host. The push page also sends `ota folder off` when it is closed (best
+effort: the browser may drop it), and attaches again after the computer slept.
 
 ### 8.9 Re-serving the delta that produced the running firmware (ESP32)
 
@@ -631,6 +649,7 @@ and serves it read-only as a static source (kept across `ota folder on/off`), th
 accepted only if it is exactly the update this node runs: a sequential delta whose `image_size` and
 `image_hash` equal the running image (BODY‖EndF), whose leaves reproduce the root, every block matches its
 leaf and the payload hashes to `payload_hash`; ≤ 512 blocks. `ota status` shows `prev-delta:<mid>`.
+`ota prev` shows it, and `ota prev off` stops offering it until the next reboot (RAM only; nothing is erased).
 Costs no flash; one hash of the running image at boot.
 
 **nRF52** (single slot, in-place delta, codec 2): the `.mota` is staged bottom-aligned below the bootloader's
@@ -648,8 +667,8 @@ node itself left there.
 running firmware is not advertised/served and a completed full download is not re-seeded. Deltas are still
 offered (the previous delta above, re-seeded delta downloads, `ota host`), and so is anything the operator
 attaches (`ota folder`). Note: `ota pull <#> folder` (capture a remote node's exact firmware) needs that node
-to serve its own image, i.e. `serve all`. Not for in-place deltas (the ESP32 in-place workspace
-erases more of the slot) or nRF52 (whether the bootloader keeps the staged container is not known here).
+to serve its own image, i.e. `serve all`. On ESP32 not for in-place deltas (codec 2: the in-place
+workspace erases more of the slot).
 
 ### 8.10 Region scope (`ota config region`)
 
@@ -688,7 +707,10 @@ an operator who updates on a separate frequency; the node's own duty budget stil
 Packets an `ota ...` CLI command sends itself (a nudge, an announce, the first request of `ota get`) always
 go out and are charged, so an operator never gets "OK" for a dropped packet.
 Cost of the default: one 1 KB block is about 7 packets (~7 s on air at SF8 / 62.5 kHz / CR 4/5), so 36 s/h
-moves ~5 blocks per hour and 180 s/h ~25 (the bucket starts full, so the first 36 s / 180 s go at once).
+moves ~5 blocks per hour and 180 s/h ~25. The bucket starts full but holds at most `OTA_AIRTIME_BURST_MS`
+(60 s), so OTA never sends more than about a minute in one go, however large the hourly share is; the share itself
+is unchanged. It fills at `pct` % of the duty, so a share above 60 s/h is only used in full by a transfer that keeps
+running, not saved up.
 `ota config airtime` shows share, the resulting seconds per hour, what is left and the OTA TX time since
 boot; `ota status` says `air:used up` while the bucket is empty.
 
@@ -710,7 +732,10 @@ fetcher[4], seeder[4], tag(2), arg(2); sent **zero-hop**, never relayed, not pas
    go over the air.
 2. Each direct neighbour that holds the whole mota answers `FL_OFFER` after a short jitter (again for a
    repeated REQ), `arg` = 0 ok,
-   1 no fastlane, 2 settings differ (tag), 3 busy. Others stay quiet.
+   1 no fastlane, 2 settings differ (tag), 3 busy (it is arranging a fastlane itself: seeder for another node, or
+   fetcher). Others stay quiet, and so does a node that is already on the lane: it is on another channel.
+   A refusal speaks for that neighbour only: the fetcher keeps repeating the REQ, takes any ok offer that still
+   comes, and shows the refusal only when none did.
 3. The fetcher takes the first ok offer whose tag matches its own and sends `FL_GO(seeder)`, repeated every
    2.5 s (max 6) until the seeder answers `FL_ACK` — a seeder busy transmitting DATA does not hear a single GO
    (seen on hardware). From `FL_REQ` until the seeder's `FL_PONG` on the lane the fetcher holds its own block
@@ -721,24 +746,26 @@ fetcher[4], seeder[4], tag(2), arg(2); sent **zero-hop**, never relayed, not pas
    this node has received since boot (tells which side misses what). `ota config fastlane log [page]` shows
    the timeline of the last attempt on that node, in seconds from its start: `>` sent, `<` heard (`OFR<1.5:2`
    = an offer with code 2), `LANE` switched (`LANE*` with packets still queued, `LANE?` switch refused and
-   retried), `BLK+n` blocks received on the lane, `BACK` back on the main channel (`STUCK`: the switch back
+   retried), `BLK+n` blocks received on the lane, `BACK` back on the main channel (`BACK?`: the switch back
    was refused and is retried), then the result. Up to 40 events; handshake messages arriving up to 30 s
    after the attempt are logged too. Example (fetcher):
-   `REQ>0.0 OFR<1.5 GO>1.5 ACK<2.0 LANE2.0 PNG>2.0 PNG>4.0 PON<4.5 BLK+17@5.0 DON>5.0 … BACK7.5 | done`.
+   `REQ>0.0 OFR<1.5 GO>1.5 ACK<2.0 LANE2.0 PNG>2.8 PON<3.5 BLK+17@5.0 DON>5.0 … BACK7.5 | done`.
 4. The seeder sends `FL_ACK` twice, 600 ms apart, and switches once the second is out (TX queue empty, at the
    latest 2.5 s): a single lost ACK left the fetcher repeating GO on the main channel to a seeder that had
-   already gone (seen on hardware, ~40 s until the retry). The fetcher switches after the first ACK it hears. On the fastlane the fetcher sends `FL_PING` every 2 s; the seeder answers `FL_PONG`. No PONG within
+   already gone (seen on hardware, ~40 s until the retry). The fetcher switches after the first ACK it hears. On the fastlane the fetcher sends `FL_PING` every 2 s, the first one after `FL_FIRST_PING_MS` (800 ms: the seeder
+   only follows after its second ACK, so an immediate PING was always lost); the seeder answers `FL_PONG`. No PONG within
    15 s (fetcher) / no PING within 20 s (seeder): back to the main channel — this also catches a lost ACK, a
    radio that cannot switch or a frequency offset.
 5. The transfer continues as usual on the fastlane (the `ota config airtime` share does not apply there; the
-   node's duty budget does). When the fetch leaves FETCHING (COMPLETE, failed, cancelled) the fetcher sends
+   node's duty budget does, and `ota config fastlane airtime <pct>` below). When the fetch leaves FETCHING (COMPLETE, failed, cancelled) the fetcher sends
    `FL_DONE` and switches back; installing happens on the main channel. The seeder returns on `FL_DONE` or after
    30 s without OTA traffic; the fetcher after 30 s without a new block. Both return after 10 minutes in any case.
 
 On the lane the fetcher re-requests a lost block at least every 6 s (the stalled-retry backoff is capped;
 uncapped it doubled past the 30 s stall check after a few lost packets — seen on hardware). A stalled attempt,
-lost contact or an unconfirmed switch is retried after 20 s on the main channel, up to 3 attempts per
-transfer; settings that differ, no fastlane on the neighbour or a refused radio switch are not retried.
+lost contact, an unconfirmed switch or an attempt without an ok offer (nobody answered, or only refusals) is
+retried after 20 s on the main channel, up to 3 attempts per transfer; a refused radio switch is not retried. An
+attempt that ends without an offer holds the block requests for about 15 s.
 On the lane the proof comes with the data, and a missing one is asked for after the grace only (no random
 spread: nobody else is on the channel), so blocks follow each other back to back.
 Loss recovery on the lane uses the raw packet airtime (no duty-cycle stretch) and runs on every main-loop pass:
@@ -747,6 +774,12 @@ up to the 6 s cap), and the seeder's duplicate windows (re-served block, crossed
 long as its burst is on the air (max 800 ms), so that re-request is answered. Seen on hardware before: one lost
 packet cost ~8 s (the 6 s cap checked on the 3 s tick).
 
+**Airtime on the lane.** `ota config fastlane airtime <pct>` (persisted, default 100) limits a node's OTA there to
+`pct` % of its duty budget, with a token bucket of its own (no 60 s cap: a transfer on the lane should run through).
+100 = no extra limit. When the bucket is empty the transfer pauses like on the main channel (§8.11), and after 30 s
+without a new block both nodes go back to it. EU: the lane at 869.475 MHz and the mesh channel share one sub-band
+and its 10 % duty.
+
 **Timing and retries at a glance** (constants in `OtaFastLane.h` / `OtaManager.h`):
 
 | Phase | Who | What | When it gives up |
@@ -754,7 +787,7 @@ packet cost ~8 s (the 6 s cap checked on the 3 s tick).
 | Ask | fetcher | `FL_REQ` every 2.5 s, max 6 (`FL_GO_EVERY_MS`, `FL_GO_TRIES`) | 3 s after the last REQ without an ok offer |
 | Go | fetcher | `FL_GO` every 2.5 s, max 6, until `FL_ACK` | "neighbour did not confirm the switch" |
 | Ack | seeder | `FL_ACK` 2 times, 600 ms apart (`FL_ACK_TRIES`, `FL_ACK_EVERY_MS`), then it switches | offer expires after 20 s without GO |
-| Rendezvous | fetcher | `FL_PING` every 2 s (~7), block requests held until `FL_PONG` | no PONG within 15 s (`FL_RENDEZVOUS_MS`) |
+| Rendezvous | fetcher | `FL_PING` every 2 s (~7), the first after 0.8 s (`FL_FIRST_PING_MS`), block requests held until `FL_PONG` | no PONG within 15 s (`FL_RENDEZVOUS_MS`) |
 | Rendezvous | seeder | answers each PING with `FL_PONG` | no PING within 20 s (`FL_SEEDER_WAIT_MS`) |
 | Transfer | fetcher | re-request after 3 packets + 500 ms of silence (min 1 s), doubled per stalled retry: 1, 2, 4, 6, 6, 6 s — about 6 retries; any new fragment/proof resets the wait | 30 s without a new block (`FL_IDLE_MS`): "stalled" |
 | Transfer | seeder | serves as usual | 30 s without OTA traffic |
@@ -900,6 +933,7 @@ ota status | st  (or bare `ota`)   plain-language: running fw, the one fetch ses
 ota ls | neighbors | nbrs | updates | n   discovered updates (queries sources; rows arrive async via OTA_HAVE)
 ota get | pull | download <#|mid8> fetch a chosen mOTA (manual; works regardless of autofetch)
 ota install | apply | applydelta   verify + approve + (ESP32) apply / (nRF52) reboot-to-bootloader
+ota install force                  the same, and accept a bootloader image older than the running one (codec 5)
 ota cancel | drop | stop           drop the current fetch session (frees the slot; stops re-seeding)
 ota update | upd <mid8> [fetch]    targeted update of THIS node: fetch + install when verified (admin consent)
 ota nudge <pubkey> <mid8> [fetch]  flood an OTA_NUDGE to a remote node (key: full or >= 12 hex chars) (§8.7)
@@ -907,12 +941,14 @@ ota host [<mid8> | drop]           keep a signed .mota from the folder here and 
 ota host nudge <pubkey> [fetch]    the hosting node nudges that node itself (repeats; `nudge clear` empties)
 ota announce | adv                 serve self + send a beacon now
 ota self | id                      print this firmware's EndF (body/image size, base_hash)
+ota prev [off]                     the delta this node was updated with: show / stop offering it until reboot (§8.9)
 ota folder | fold [on|off]         attach/detach an external .mota folder (host daemon) ; bare = list
 ota config | cfg | set [autofetch|autoinstall|checkpoint|push|hops|advert|serve|airtime|region] ...   show/set persisted policy
                                    (serve all|delta: offer own full image + full re-seeds, or deltas only)
                                    (region <name>|*: flood scope of the OTA packets this node sends, §8.10)
                                    (airtime <1..100>|off: OTA share of this node's duty budget, §8.11)
                                    (fastlane <MHz> <kHz> <sf> <cr>|off: side channel for operator transfers, §8.12)
+                                   (fastlane airtime <1..100>: share of the duty budget on the lane, default 100)
 ota key | keys [add|rm <hex>]      trusted signer allowlist ; bare = list
 ota dev ...                        bring-up helpers (stage/recv/serve/verify)
 ```
