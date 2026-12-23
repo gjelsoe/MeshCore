@@ -154,6 +154,12 @@ static_assert(OTA_REASM_SLOTS >= 1 && OTA_REASM_SLOTS <= 8, "OTA_REASM_SLOTS mus
 // Backpressure: a node whose TX queue already holds this many packets does not take on more OTA answers
 // (the fetcher retries later). Without it a busy origin's queue grew to minutes, every reply arrived after
 // the requester had already retried, and the duplicates kept the queue long — congestion again.
+#ifndef OTA_ANSWER_SLOTS
+#define OTA_ANSWER_SLOTS 3          // several holders of one mota take turns answering: latest slot (0 = at once)
+#endif
+#ifndef OTA_ANSWER_REPEAT_MS
+#define OTA_ANSWER_REPEAT_MS 300000 // the same request again within this time: our answer was lost
+#endif
 #ifndef OTA_SERVE_MAX_BACKLOG
 #define OTA_SERVE_MAX_BACKLOG 10
 #endif
@@ -544,7 +550,7 @@ private:
   void startFetch(const uint8_t* mid, uint32_t target, bool validate = false);   // begin/resume a fetch
   bool wantRow(const uint8_t* mid, uint32_t target, uint8_t codec, uint8_t flags) const;  // fetch this row?
   void noteOverheardReq(const uint8_t* m, uint16_t n);    // observe a peer's OTA_REQ (swarm de-dup)
-  uint32_t rngNext() { _rng = _rng * 1664525u + 1013904223u; return _rng; }  // per-node LCG (block pick/jitter)
+  uint32_t rngNext() { if (_rng == 0) seedBlockRng(); _rng = _rng * 1664525u + 1013904223u; return _rng; }  // per-node LCG (block pick/jitter)
   void seedBlockRng() { _rng = (rd_u32le(_seeder_id) ^ rd_u32le(_fid)) | 1u; }   // distinct per node (id^mid)
   void clearReassembly();                                 // forget the in-flight block (reset to NO_BLOCK)
   void proofHoldStep();                                   // sendOwnProofReq() once its hold (and a train) is over
@@ -662,7 +668,9 @@ private:
   uint8_t    _backoff = 0;                     // consecutive stalled retries (timeout doubles each)
   bool       _first_req_pending = false;       // FETCHING: first REQ waits for _req_hold_at
   uint32_t   retryTimeout(uint32_t expect_pkts) const;
-  void       noteProgress() { _last_prog_ms = _now_ms; _backoff = 0; }
+  uint32_t   _retry_jitter = 0;                // manifest / leaves: random extra wait of the next retry
+  uint32_t   retrySpread() const { return (2 * trainSlotMs()) << (_backoff < 3 ? _backoff : 3); }   // wider per stalled retry
+  void       noteProgress() { _last_prog_ms = _now_ms; _backoff = 0; _retry_jitter = 0; }
   bool       retryDue(uint32_t expect_pkts) const {
     return (uint32_t)(_now_ms - _last_prog_ms) >= retryTimeout(expect_pkts);
   }
@@ -678,7 +686,7 @@ private:
   uint8_t    _heard_rqpf_i = 0;
   bool       peerAskedProof(uint32_t blk) const;   // a peer asked for this block's proof very recently
   uint8_t    _own_pf_i = 0;
-  struct PendServe { uint8_t mid[4]; uint32_t blk; uint32_t at; uint16_t mask; bool active; bool proof; uint8_t tries; };
+  struct PendServe { uint8_t mid[4]; uint32_t blk; uint32_t at; uint16_t mask; bool active; uint8_t kind; uint8_t tries; };
   uint32_t   _last_data_heard = 0;              // last time we overheard ANY OTA_DATA (channel busy serving)
   uint32_t   _proof_hold_at = 0;                // own block complete: send REQ_PROOF at this time (jitter)
   bool       _proof_hold = false;
@@ -694,7 +702,20 @@ private:
   PendServe  _ps[4] = {};
   uint32_t   _srng = 0;                        // serve-jitter LCG (independent of the fetch RNG)
   uint32_t   srngNext() { if (_srng == 0) _srng = rd_u32le(_seeder_id) | 1u; _srng = _srng * 1664525u + 1013904223u; return _srng; }
-  void       deferServe(const uint8_t* mid, uint32_t blk, uint16_t mask, bool proof, uint32_t nfrags);
+  enum AnsKind : uint8_t { ANS_DATA, ANS_PROOF, ANS_MANIFEST, ANS_LEAVES };
+  struct Answered { uint8_t mid[4]; uint32_t blk; uint32_t at; uint8_t kind; bool used; };
+  Answered   _ans[8] = {};                     // answers we gave lately: a repeated request means it was lost
+  uint8_t    _ans_i = 0;
+  void       noteAnswered(const uint8_t* mid, uint32_t blk, AnsKind kind);
+  uint32_t   answerSlotMs() const { return _pkt_ms + _pkt_ms / 2 + 500; }   // a first packet is heard by then
+  uint32_t   answerDelay(const uint8_t* mid, uint32_t blk, AnsKind kind);
+  bool       deferAnswer(const uint8_t* mid, uint32_t blk, uint16_t mask, AnsKind kind, uint32_t reseed_frags);
+  void       deferServe(const uint8_t* mid, uint32_t blk, uint16_t mask, AnsKind kind, uint32_t nfrags);
+  void       queueServe(const uint8_t* mid, uint32_t blk, uint16_t mask, AnsKind kind, uint32_t delay);
+  void       cancelServe(const uint8_t* mid, uint32_t blk, AnsKind kind);
+  bool       ownProofQueued(const uint8_t* mid, uint32_t idx) const;
+  void       serveManifestNow(const uint8_t* mid, uint16_t want_mask);
+  void       serveLeavesNow(const uint8_t* mid, uint16_t want_mask);
   void       runPendingServes();
   void       serveDataNow(const uint8_t* mid, uint32_t idx, uint16_t mask);
   void       serveProofNow(const uint8_t* mid, uint32_t idx);
@@ -803,6 +824,7 @@ private:
   struct Source { uint8_t seeder[4]; uint8_t digest[4]; uint8_t n_motas; uint32_t last_ms; bool have_catalog;
                   uint32_t query_ms; uint8_t qtries; };   // discovery retry: last query time + attempts
   void       retryDiscovery();                 // re-query a known source whose catalog never arrived
+  void rediscover();                 // autofetch: a manifest never arrived -> query the sources again later
   Source     _sources[OTA_MAX_SOURCES];
   uint8_t    _n_src = 0;
   CatRow     _catalog[OTA_MAX_CATALOG];

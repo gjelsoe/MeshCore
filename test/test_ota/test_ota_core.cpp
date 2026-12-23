@@ -2726,11 +2726,12 @@ struct TrainRig {
   std::vector<std::pair<uint32_t, std::vector<uint8_t>>> sent;   // the client's own packets
   uint8_t other[4] = {0xEE, 1, 2, 3};                            // a mota someone else fetches
   static const uint32_t PKT = 1000, SLOT = PKT + OTA_TRAIN_GAP_MS;
-  TrainRig() {
+  TrainRig(uint8_t id0 = 0) {
     g_q.clear();
     server.begin(0, sim_send, &to_client);
     client.begin(SIM_TARGET_ID, sim_send, &to_server);
     client.set_fetch_store(&store);
+    if (id0) { uint8_t id[4] = {id0, 2, 3, 4}; client.set_seeder_id(id); }   // (seeds its random spreads)
     client.set_airtime_ms(PKT); client.set_packet_ms(PKT);
     EXPECT_TRUE(server.serve(SIM_MOTA_1K, SIM_MOTA_1K_LEN));
     MotaManifest m; EXPECT_TRUE(mota_parse(SIM_MOTA_1K, SIM_MOTA_1K_LEN, m));
@@ -2866,6 +2867,145 @@ TEST(OtaTrain, RequestsStaySpreadWhileAnotherFetcherIsAround) {
     if (r.client.blocksHave() == 1 && r.reqs() == before) late++;
   }
   EXPECT_GE(late, 3) << "the next request waits a random moment";
+}
+
+// Fetchers that lost the same packet stall on the same instant with the same timeout. They must not retry in step:
+// with ten nodes the requests collided for good.
+TEST(OtaTrain, RetriesAfterACommonLossAreSpread) {
+  std::vector<uint32_t> at;
+  for (int i = 0; i < 8; i++) {
+    TrainRig r((uint8_t)(2 * i + 1));
+    ReqMsg q; memcpy(q.manifest_id, r.client.fetchManifestId(), 4); q.block_idx = 0; q.want_mask = 0x3F;
+    uint8_t b[16]; uint16_t n = encode_req(b, sizeof b, q);
+    r.server.on_message(b, n);
+    g_q.pop_back();                                                // everyone loses the proof
+    r.deliver(); r.run(3000);
+    ASSERT_EQ(r.client.blocksHave(), 0u);
+    r.run(1000);
+    size_t before = r.sent.size();                                 // the first REQ_PROOFs (never answered)
+    r.run(40000);
+    ASSERT_GT(r.sent.size(), before);
+    at.push_back(r.sent[before].first);
+  }
+  std::sort(at.begin(), at.end());
+  EXPECT_GE(std::unique(at.begin(), at.end()) - at.begin(), 5) << "retries at different moments";
+}
+
+// ... and neither may the manifest requests: every node that heard the same HAVE sends its first one together.
+TEST(OtaTrain, ManifestRetriesAreSpread) {
+  std::vector<uint32_t> at;
+  for (int i = 0; i < 8; i++) {
+    g_q.clear();
+    OtaManager c, nobody; OtaStoreRam<4096> st; SendTo to{&nobody}; uint8_t id[4] = {(uint8_t)(2 * i + 1), 2, 3, 4};
+    c.begin(SIM_TARGET_ID, sim_send, &to); c.set_seeder_id(id); c.set_fetch_store(&st);
+    c.set_airtime_ms(1000); c.set_packet_ms(1000); uint32_t t = 100000; c.set_clock(t);
+    uint8_t mid[4] = {1, 2, 3, 4}; c.pull(mid, SIM_TARGET_ID); g_q.clear();
+    for (int sent = 0; sent < 2 && t < 400000; ) { t += 100; c.set_clock(t); c.loop(); sent += (int)g_q.size(); g_q.clear(); }
+    at.push_back(t);                                               // the second retry (the first draws the spread)
+  }
+  std::sort(at.begin(), at.end());
+  EXPECT_GE(std::unique(at.begin(), at.end()) - at.begin(), 5);
+}
+
+// Several nodes offer the same mota (after an update they all offer its delta) and hear the same requests.
+struct HoldersRig {
+  OtaManager h[3]; SendTo to[3]; OtaManager nobody; uint32_t t = 100000; uint8_t mid[4];
+  std::vector<std::pair<uint32_t, std::vector<uint8_t>>> out[3];
+  static const uint32_t PKT = 1000;
+  HoldersRig(int n, bool know) : n(n) {
+    g_q.clear();
+    MotaManifest m; EXPECT_TRUE(mota_parse(SIM_MOTA_1K, SIM_MOTA_1K_LEN, m)); memcpy(mid, m.merkle_root, 4);
+    for (int i = 0; i < n; i++) {
+      to[i].dest = &nobody; uint8_t id[4] = {(uint8_t)(0x30 - i * 0x10), 2, 3, 4};   // the last one has the lowest id
+      h[i].begin(0, sim_send, &to[i]); h[i].set_seeder_id(id); h[i].set_airtime_ms(PKT); h[i].set_packet_ms(PKT);
+      EXPECT_TRUE(h[i].serve(SIM_MOTA_1K, SIM_MOTA_1K_LEN)); h[i].set_clock(t);
+    }
+    if (know) for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) if (i != j) {
+      uint8_t row[OTA_HAVE_ROW_BYTES] = {0}; memcpy(row, mid, 4);
+      HaveMsg hv; uint8_t id[4] = {(uint8_t)(0x30 - j * 0x10), 2, 3, 4}, dg[4] = {0}; memcpy(hv.seeder_id, id, 4); memcpy(hv.set_digest, dg, 4);
+      hv.frag_idx = 0; hv.frag_total = 1; hv.n_rows = 1; hv.rows = row;
+      uint8_t b[64]; h[i].on_message(b, encode_have(b, sizeof b, hv));
+    }
+    g_q.clear();
+  }
+  ~HoldersRig() { g_q.clear(); }
+  int n;
+  void ask(const uint8_t* b, uint16_t l) { for (int i = 0; i < n; i++) { h[i].on_message(b, l); collect(i); } }
+  void ask_block(uint32_t blk) { ReqMsg q; memcpy(q.manifest_id, mid, 4); q.block_idx = (uint16_t)blk; q.want_mask = 0x3F;
+                                 uint8_t b[16]; ask(b, encode_req(b, sizeof b, q)); }
+  void ask_manifest() { GetManifestMsg q; memcpy(q.manifest_id, mid, 4); q.want_mask = 0xFFFF;
+                        uint8_t b[16]; ask(b, encode_get_manifest(b, sizeof b, q)); }
+  void collect(int i) { for (auto& m : g_q) out[i].push_back({t, m.bytes}); g_q.clear(); }
+  // hear: what one sends, the others hear a packet time later
+  void run(uint32_t ms, bool hear) {
+    for (uint32_t e = t + ms; t < e; ) { t += 50;
+      for (int i = 0; i < n; i++) { h[i].poll(t); collect(i); }
+      if (hear) for (int i = 0; i < n; i++) for (auto& p : out[i]) if (p.first + PKT == t)
+        for (int j = 0; j < n; j++) if (j != i) h[j].on_message(p.second.data(), (uint16_t)p.second.size());
+    }
+  }
+  int answering() const { int k = 0; for (int i = 0; i < n; i++) k += !out[i].empty(); return k; }
+};
+
+TEST(OtaHolders, OnlyOneAnswersTheOthersStayQuiet) {
+  for (int what = 0; what < 2; what++) {
+    HoldersRig r(3, true);
+    if (what) r.ask_manifest(); else r.ask_block(2);
+    EXPECT_FALSE(r.out[2].empty()) << "the lowest id answers at once";
+    EXPECT_EQ(r.answering(), 1);
+    r.run(20000, true);
+    EXPECT_EQ(r.answering(), 1) << "the others heard the answer";
+  }
+}
+
+TEST(OtaHolders, TheNextOneAnswersWhenTheFirstIsNotHeard) {
+  HoldersRig r(3, true);
+  r.ask_block(2); r.out[2].clear();                                // (the first one is out of range)
+  r.run(3000, false);
+  EXPECT_FALSE(r.out[1].empty()); EXPECT_TRUE(r.out[0].empty()) << "one slot each";
+  r.run(5000, false);
+  EXPECT_FALSE(r.out[0].empty());
+}
+
+// Holders that do not know of each other collide on the first answer, but not on every repeat of the request.
+TEST(OtaHolders, ARepeatedRequestIsAnsweredAtDifferentTimes) {
+  for (int what = 0; what < 2; what++) {
+    HoldersRig r(2, false); int apart = 0;
+    auto ask = [&] { if (what) r.ask_manifest(); else r.ask_block(2); };
+    ask(); EXPECT_EQ(r.answering(), 2);
+    for (int k = 0; k < 8; k++) {
+      r.run(20000, false); r.out[0].clear(); r.out[1].clear();
+      ask(); r.run(10000, false);
+      ASSERT_FALSE(r.out[0].empty()); ASSERT_FALSE(r.out[1].empty());
+      if (r.out[0][0].first != r.out[1][0].first) apart++;
+    }
+    EXPECT_GE(apart, 4);
+  }
+}
+
+TEST(OtaHolders, ASingleHolderAnswersAtOnce) {
+  HoldersRig r(1, false);
+  for (uint32_t b = 0; b < 3; b++) { size_t k = r.out[0].size(); r.ask_block(b); EXPECT_GT(r.out[0].size(), k); r.run(8000, false); }
+}
+
+// Autofetch that never got the manifest asks the source again later, a limited number of times.
+TEST(OtaAutofetch, AManifestThatNeverArrivedIsTriedAgainLater) {
+  g_q.clear();
+  OtaManager c, s; OtaStoreRam<4096> st; SendTo ts{&s}, tc{&c}; uint8_t ic[4] = {1, 2, 3, 4}, is[4] = {9, 2, 3, 4};
+  s.begin(0, sim_send, &tc); s.set_seeder_id(is); ASSERT_TRUE(s.serve(SIM_MOTA, SIM_MOTA_LEN));
+  c.begin(SIM_TARGET_ID, sim_send, &ts); c.set_seeder_id(ic); c.set_fetch_store(&st);
+  c.set_airtime_ms(1000); c.set_packet_ms(1000); c.set_autofetch(OtaManager::AUTOFETCH_ANY);
+  uint32_t t = 100000; c.set_clock(t); s.set_clock(t); s.announce(); bool lose = true, failed = false; int asked = 0;
+  for (; t < 100000 + 20 * 3600000u && c.fetchState() != OtaManager::COMPLETE; t += 1000) {
+    c.poll(t); c.loop(); s.poll(t); s.loop();
+    while (!g_q.empty()) { SimMsg m = std::move(g_q.front()); g_q.erase(g_q.begin());
+      if (m.bytes[0] == OTA_GET_MANIFEST) asked++;
+      if (lose && m.bytes[0] == OTA_MANIFEST) continue;
+      m.dest->on_message(m.bytes.data(), (uint16_t)m.bytes.size()); }
+    if (c.fetchState() == OtaManager::FAILED) { failed = true; lose = false; }
+  }
+  EXPECT_TRUE(failed); EXPECT_EQ(c.fetchState(), OtaManager::COMPLETE);
+  EXPECT_LT(asked, 40);
 }
 
 // Blocks that arrive with a peer's request count as shared (`ota status`: shared:n).

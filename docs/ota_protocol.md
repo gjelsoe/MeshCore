@@ -575,6 +575,18 @@ be needlessly slow and centralized. Mitigations (all in `OtaManager`, reusing th
   slows a fetcher but cannot starve it. A lone fetcher hears no trains but its own answers (one ends when its
   block is complete) and is not slowed down. Not used on the fastlane (one fetcher only).
   `ota status` counts the blocks that came with someone else's request: `shared:n`.
+- **Retries are not in step.** Fetchers that heard the same packets lose the same ones, stall at the same moment and
+  have the same timeout. Every retry of a REQ, `OTA_REQ_PROOF` or `OTA_GET_MANIFEST` therefore waits a random extra
+  time, up to 2 packets, doubled per stalled retry (at most 16 packets). A node that hears a peer ask for what it was
+  about to ask for lets the peer's broadcast answer serve it too. An autofetch that never got the manifest asks the
+  sources again later, within the normal query retry limit.
+- **Holders take turns.** After an update every node offers the same delta, so one request reaches several holders.
+  Answering at once, they all transmit at the same instant, and the fetcher hears none of them. A holder waits one slot
+  (1.5 packets + 500 ms) for each other holder it knows of (from `OTA_HAVE`) with a lower seeder id, at most
+  `OTA_ANSWER_SLOTS` (3), and drops its answer (manifest, leaves, block or proof) when it hears someone else give it.
+  A request repeated within 5 minutes of our answer (`OTA_ANSWER_REPEAT_MS`) means the answer was lost, perhaps to a
+  holder we do not know of: then the slot is random. The holder with the lowest id, and a holder that knows of no
+  other, answer a new request at once. Nothing changes on the wire. Not used on the fastlane.
 - **Serve de-dup.** A holder about to serve a block it just overheard *another* holder broadcast suppresses
   its own send (`OTA_SERVE_SUPPRESS_MS`), so multiple sources of one mota don't duplicate-broadcast it.
 

@@ -127,8 +127,11 @@ over OTA on T096 (0.9.2 → 0.9.3); a delta over several hops; fastlane between 
 SF7); power loss during an nRF52 delta install (older journal bootloader); autofetch of the prev-delta from a
 confirmed ESP32 node; an interrupted download continued later.
 
-Not yet verified on hardware: sharing between two fetchers of the same board type (and with it the fragment-train
-wait and `shared:n`); bootloader refusals (same again, other board, older / `install force`); power loss during a
+Also verified: two nodes of the same board type fetching the same delta at the same time keep up with each other
+(maintainer, 2026-12-23).
+
+Not yet verified on hardware: more than two fetchers, and several holders of the same delta within range of each other
+(see "Changes 2026-12-23"); bootloader refusals (same again, other board, older / `install force`); power loss during a
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
 
@@ -139,6 +142,10 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   simulation): overheard blocks are kept wherever they lie in the image; a queued request is recalled when a train
   starts; the random spread lasts 5 min after a peer was heard. Flash stores: blocks in any order (ESP32 blanked a
   page it returned to; nRF52 blanked a partly filled page after a reboot-resume), checked on the host with RAM flash.
+- More than two nodes (seen only in a simulation where any overlap loses the packet, 1 to 10 fetchers): retries of
+  REQ / REQ_PROOF / GET_MANIFEST are randomly spread, else nodes that lost the same packet retried in step for good;
+  holders of the same mota take turns (`answerDelay()`, §8.6), else two or more nodes offering the same prev-delta
+  answered on the same instant and a third node never got it.
 - Autofetch: switching it on asks all known sources again; `ota ls` shows `[skipped: <why>]`.
 - Fastlane: first PING after 0.8 s (the seeder follows 600 ms after the fetcher); `BACK?`; one neighbour's refusal
   neither stops the REQ repeats nor blocks the next attempts; a busy seeder answers "busy" (it was silent);

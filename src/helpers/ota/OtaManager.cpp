@@ -228,6 +228,12 @@ void OtaManager::announce() {       // tiny per-node beacon (constant size, inde
 // {source,digest} cancels it (someone else already asked; the broadcast HAVE is coming). (2) If the query
 // is addressed to US, reply with our catalog (broadcast, tagged with our digest so every overhearer caches
 // it). All served mOTAs matching filter_target are returned, fragmented if they exceed one packet.
+// Smallest mask covering `nf` fragments: bit k set for k in [0, nf). Caps at 16 (matches _reasm_mask and
+// the manifest reassembly), which bounds a block at 16 fragments — our 1 KB blocks are 6.
+static inline uint16_t frag_full_mask(uint32_t nf) {
+  return (nf >= 16) ? 0xFFFFu : (uint16_t)((1u << nf) - 1);
+}
+
 void OtaManager::handleQuery(const uint8_t* m, uint16_t n) {
   QueryMsg q;
   if (!decode_query(m, n, q)) return;
@@ -265,8 +271,19 @@ void OtaManager::handleGetManifest(const uint8_t* m, uint16_t n) {
   GetManifestMsg gm;
   if (!decode_get_manifest(m, n, gm)) return;
   noteHostedFetch(gm.manifest_id);
-  ServeView* v = resolve(gm.manifest_id);
+  // A peer asks for (at least) the fragments we lack: the broadcast answer serves us too.
+  if (trainAware() && _fstate == WANT_MANIFEST && memcmp(gm.manifest_id, _fid, 4) == 0) {
+    uint16_t holes = _mf_total ? (uint16_t)(frag_full_mask(_mf_total) & ~_mf_mask) : 0xFFFF;
+    if ((holes & ~gm.want_mask) == 0) _last_prog_ms = _now_ms;   // (backoff unchanged)
+  }
+  if (serveEntryIndex(gm.manifest_id) >= 0 && !deferAnswer(gm.manifest_id, 0, gm.want_mask, ANS_MANIFEST, 2))
+    serveManifestNow(gm.manifest_id, gm.want_mask);
+}
+
+void OtaManager::serveManifestNow(const uint8_t* mid, uint16_t want_mask) {
+  ServeView* v = resolve(mid);
   if (!v) return;
+  noteAnswered(mid, 0, ANS_MANIFEST);
   // A signed v2 manifest (with hw_id[32]) exceeds one LoRa packet, so send it as fragments. Each carries
   // up to OTA_MF_FRAG manifest bytes; the client reassembles by frag_idx. Only the fragments requested in
   // want_mask are sent (0xFFFF = all), so a retry re-sends just the holes, not the whole manifest.
@@ -274,7 +291,7 @@ void OtaManager::handleGetManifest(const uint8_t* m, uint16_t n) {
   const uint8_t* src = v->m.manifest_start;
   uint8_t ftotal = (uint8_t)((mfl + OTA_MF_FRAG - 1) / OTA_MF_FRAG); if (ftotal == 0) ftotal = 1;
   for (uint8_t fi = 0; fi < ftotal; fi++) {
-    if (!(gm.want_mask & (1u << fi))) continue;      // fetcher didn't ask for this manifest fragment
+    if (!(want_mask & (1u << fi))) continue;      // fetcher didn't ask for this manifest fragment
     uint32_t off = (uint32_t)fi * OTA_MF_FRAG;
     uint32_t fl = mfl - off; if (fl > OTA_MF_FRAG) fl = OTA_MF_FRAG;
     ManifestMsg mm;
@@ -342,12 +359,18 @@ void OtaManager::handleNudge(const uint8_t* m, uint16_t n) {
 void OtaManager::handleGetLeaves(const uint8_t* m, uint16_t n) {
   GetLeavesMsg gl;
   if (!decode_get_leaves(m, n, gl)) return;
-  ServeView* v = resolve(gl.manifest_id);
+  if (serveEntryIndex(gl.manifest_id) >= 0 && !deferAnswer(gl.manifest_id, 0, gl.want_mask, ANS_LEAVES, 2))
+    serveLeavesNow(gl.manifest_id, gl.want_mask);
+}
+
+void OtaManager::serveLeavesNow(const uint8_t* mid, uint16_t want_mask) {
+  ServeView* v = resolve(mid);
   if (!v || !v->m.leaves) return;
+  noteAnswered(mid, 0, ANS_LEAVES);
   uint32_t leaves_len = v->m.block_count * OTA_HASH_LEN;
   uint8_t ftotal = (uint8_t)((leaves_len + OTA_LEAVES_FRAG - 1) / OTA_LEAVES_FRAG); if (ftotal == 0) ftotal = 1;
   for (uint8_t fi = 0; fi < ftotal; fi++) {
-    if (!(gl.want_mask & (1u << fi))) continue;      // fetcher didn't ask for this leaves fragment
+    if (!(want_mask & (1u << fi))) continue;      // fetcher didn't ask for this leaves fragment
     uint32_t off = (uint32_t)fi * OTA_LEAVES_FRAG;
     uint32_t fl = leaves_len - off; if (fl > OTA_LEAVES_FRAG) fl = OTA_LEAVES_FRAG;
     LeavesMsg lm;
@@ -357,12 +380,6 @@ void OtaManager::handleGetLeaves(const uint8_t* m, uint16_t n) {
     uint8_t b[MAX_PACKET_PAYLOAD];
     emit(b, encode_leaves(b, sizeof(b), lm), false);
   }
-}
-
-// Smallest mask covering `nf` fragments: bit k set for k in [0, nf). Caps at 16 (matches _reasm_mask and
-// the manifest reassembly), which bounds a block at 16 fragments — our 1 KB blocks are 6.
-static inline uint16_t frag_full_mask(uint32_t nf) {
-  return (nf >= 16) ? 0xFFFFu : (uint16_t)((1u << nf) - 1);
 }
 
 // Retry timeout for a request expecting `expect_pkts` reply packets: room for the request + replies at the
@@ -404,6 +421,7 @@ bool OtaManager::ownRecentlyServed(const uint8_t* mid, uint32_t blk, uint16_t wa
 }
 
 void OtaManager::noteOwnServe(const uint8_t* mid, uint32_t blk, uint16_t want, uint32_t nfrags) {
+  noteAnswered(mid, blk, ANS_DATA);
   OwnServe& o = _own[_own_i];
   _own_i = (uint8_t)((_own_i + 1) & 3);
   memcpy(o.mid, mid, 4); o.blk = blk; o.mask = want;
@@ -451,10 +469,7 @@ void OtaManager::noteOverheardData(const uint8_t* m, uint16_t n) {
   // someone else is already serving this block: drop our whole deferred answer for it. (Cancelling only the
   // overheard fragments made every re-seeder that missed a few — packet loss — send exactly those, which
   // grows with the swarm; the fetcher re-requests any real holes itself.)
-  for (uint8_t i = 0; i < 4; i++) {
-    PendServe& p = _ps[i];
-    if (p.active && !p.proof && p.blk == dm.block_idx && memcmp(p.mid, dm.manifest_id, 4) == 0) p.active = false;
-  }
+  cancelServe(dm.manifest_id, dm.block_idx, ANS_DATA);
 }
 
 // Origin = we hold this mota as our own firmware or from an attached folder (not a re-seeded download).
@@ -503,11 +518,16 @@ void OtaManager::handleReq(const uint8_t* m, uint16_t n) {
   ReqMsg rq;
   if (!decode_req(m, n, rq)) return;
   noteHostedFetch(rq.manifest_id);
-  if (isOriginFor(rq.manifest_id)) { serveDataNow(rq.manifest_id, rq.block_idx, rq.want_mask); return; }
+  if (isOriginFor(rq.manifest_id)) {
+    if (ownRecentlyServed(rq.manifest_id, rq.block_idx, rq.want_mask)) return;   // a second copy of the request
+    if (!deferAnswer(rq.manifest_id, rq.block_idx, rq.want_mask, ANS_DATA, 0))
+      serveDataNow(rq.manifest_id, rq.block_idx, rq.want_mask);
+    return;
+  }
   bool reseed = serveEntryIndex(rq.manifest_id) >= 0;                       // completed download we re-seed
   bool partial = OTA_PARTIAL_RESERVE && _fetch && _fstate == FETCHING && memcmp(rq.manifest_id, _fid, 4) == 0
                  && rq.block_idx < _fbc && blockPresent(rq.block_idx);
-  if (reseed || partial) deferServe(rq.manifest_id, rq.block_idx, rq.want_mask, false,
+  if (reseed || partial) deferServe(rq.manifest_id, rq.block_idx, rq.want_mask, ANS_DATA,
                                     (uint32_t)__builtin_popcount(rq.want_mask ? rq.want_mask : 1));
 }
 
@@ -518,13 +538,18 @@ void OtaManager::serveProofNow(const uint8_t* mid, uint32_t idx) {
   emitProof(v, mid, idx, 0);
 }
 
+bool OtaManager::ownProofQueued(const uint8_t* mid, uint32_t idx) const {
+  for (uint8_t i = 0; i < 4; i++) {
+    const OwnProof& o = _own_pf[i];
+    if (o.blk == idx && memcmp(o.mid, mid, 4) == 0 && (int32_t)(o.until - _now_ms) > 0) return true;
+  }
+  return false;
+}
+
 // queued_ahead = DATA packets queued just before this proof (proactive proof): a REQ_PROOF that arrives while
 // they and the proof are still going out crossed it and is ignored; one that comes later means it was lost.
 void OtaManager::emitProof(ServeView* v, const uint8_t* mid, uint32_t idx, uint32_t queued_ahead) {
-  for (uint8_t i = 0; i < 4; i++) {                 // this proof is already queued by us -> one broadcast serves all
-    const OwnProof& o = _own_pf[i];
-    if (o.blk == idx && memcmp(o.mid, mid, 4) == 0 && (int32_t)(o.until - _now_ms) > 0) return;
-  }
+  if (ownProofQueued(mid, idx)) return;             // one broadcast serves all
   if (idx >= v->m.block_count) return;
   if ((uint64_t)v->m.block_count * OTA_HASH_LEN > v->scratch_sz) return;   // proof-gen scratch
   uint8_t proof[32 * OTA_HASH_LEN];
@@ -534,6 +559,7 @@ void OtaManager::emitProof(ServeView* v, const uint8_t* mid, uint32_t idx, uint3
   pm.block_idx = (uint16_t)idx; pm.n_proof = np; pm.proof = proof;
   uint8_t b[MAX_PACKET_PAYLOAD];
   emit(b, encode_proof(b, sizeof(b), pm), false);
+  noteAnswered(mid, idx, ANS_PROOF);
   OwnProof& o = _own_pf[_own_pf_i]; _own_pf_i = (uint8_t)((_own_pf_i + 1) & 3);
   uint32_t w = 2 * _air_ms + 1000; if (w > OTA_RETRY_MIN_MS - 1000) w = OTA_RETRY_MIN_MS - 1000;
   if (queued_ahead) {                               // the proof is behind its burst: until that is on the air
@@ -557,26 +583,86 @@ void OtaManager::handleReqProof(const uint8_t* m, uint16_t n) {
   if (_fstate == FETCHING && memcmp(rp.manifest_id, _fid, 4) == 0) {   // remember a peer's proof request
     _heard_rqpf[_heard_rqpf_i].blk = rp.block_idx; _heard_rqpf[_heard_rqpf_i].at = _now_ms;
     _heard_rqpf_i = (uint8_t)((_heard_rqpf_i + 1) & 3);
+    // The proof we were about to ask for ourselves: the broadcast answer serves us too, so give it a reply time.
+    if (_held && _awaiting_proof && rp.block_idx == _reasm_block) {
+      _held = false; _last_prog_ms = _now_ms;          // (backoff unchanged)
+    }
   }
-  if (isOriginFor(rp.manifest_id)) { serveProofNow(rp.manifest_id, rp.block_idx); return; }
-  if (serveEntryIndex(rp.manifest_id) >= 0) deferServe(rp.manifest_id, rp.block_idx, 0, true, 1);
+  if (isOriginFor(rp.manifest_id)) {
+    if (ownProofQueued(rp.manifest_id, rp.block_idx)) return;
+    if (!deferAnswer(rp.manifest_id, rp.block_idx, 0, ANS_PROOF, 0)) serveProofNow(rp.manifest_id, rp.block_idx);
+    return;
+  }
+  if (serveEntryIndex(rp.manifest_id) >= 0) deferServe(rp.manifest_id, rp.block_idx, 0, ANS_PROOF, 1);
+}
+
+// ---- several holders in range of each other ----
+//
+// After an update every node offers the same delta, so one request reaches many holders. Answering at once, they
+// all transmit on the same instant and the fetcher hears none of them, at every retry. So they take turns: a
+// holder waits one slot for each other known holder with a lower id, and drops its answer when it hears someone
+// else give it. If a request is repeated after we answered it, the answer was lost, perhaps to a holder we do not
+// know of (or the holder we wait for is gone): then the slot is random.
+
+void OtaManager::noteAnswered(const uint8_t* mid, uint32_t blk, AnsKind kind) {
+  Answered& a = _ans[_ans_i]; _ans_i = (uint8_t)((_ans_i + 1) & 7);
+  memcpy(a.mid, mid, 4); a.blk = blk; a.kind = kind; a.at = _now_ms; a.used = true;
+}
+
+uint32_t OtaManager::answerDelay(const uint8_t* mid, uint32_t blk, AnsKind kind) {
+  if (!trainAware()) return 0;                      // fastlane, or airtime unknown
+  uint32_t slot = 0;
+  for (uint8_t i = 0; i < 8; i++)
+    if (_ans[i].used && _ans[i].kind == kind && _ans[i].blk == blk && memcmp(_ans[i].mid, mid, 4) == 0
+        && (uint32_t)(_now_ms - _ans[i].at) < OTA_ANSWER_REPEAT_MS)
+      return ((srngNext() >> 16) % (OTA_ANSWER_SLOTS + 1)) * answerSlotMs();
+  for (uint8_t c = 0; c < _n_cat; c++) {
+    if (memcmp(_catalog[c].mid, mid, 4) != 0) continue;
+    for (uint8_t k = 0; k < _catalog[c].n_seeders; k++) {
+      int d = memcmp(_catalog[c].seeders[k], _seeder_id, 4);
+      if (d < 0) slot++;
+    }
+  }
+  return (slot > OTA_ANSWER_SLOTS ? OTA_ANSWER_SLOTS : slot) * answerSlotMs();
+}
+
+// True: the answer is queued for later (or already was). False: answer now. reseed_frags: packets of the answer if
+// a re-seeded download gives way to the origin for this kind here (0 = the caller has dealt with that).
+bool OtaManager::deferAnswer(const uint8_t* mid, uint32_t blk, uint16_t mask, AnsKind kind, uint32_t reseed_frags) {
+  if (trainAware() && reseed_frags && !isOriginFor(mid)) { deferServe(mid, blk, mask, kind, reseed_frags); return true; }
+  uint32_t d = answerDelay(mid, blk, kind);
+  if (d == 0) return false;
+  queueServe(mid, blk, mask, kind, d);
+  return true;
 }
 
 // Queue a non-origin answer after a random delay spread over a few reply airtimes (de-correlates several
 // re-seeders, and lets the origin's answer — usually already on the air — cancel ours).
-void OtaManager::deferServe(const uint8_t* mid, uint32_t blk, uint16_t mask, bool proof, uint32_t nfrags) {
+void OtaManager::deferServe(const uint8_t* mid, uint32_t blk, uint16_t mask, AnsKind kind, uint32_t nfrags) {
+  uint32_t spread = 2 * nfrags * _air_ms;
+  if (spread < OTA_RESERVE_SPREAD_MIN_MS) spread = OTA_RESERVE_SPREAD_MIN_MS;
+  queueServe(mid, blk, mask, kind, nfrags * _air_ms + (srngNext() % spread));   // at least one reply airtime: let others go first
+}
+
+void OtaManager::queueServe(const uint8_t* mid, uint32_t blk, uint16_t mask, AnsKind kind, uint32_t delay) {
   int slot = -1;
   for (uint8_t i = 0; i < 4; i++) {
     PendServe& p = _ps[i];
-    if (p.active && p.proof == proof && p.blk == blk && memcmp(p.mid, mid, 4) == 0) { p.mask |= mask; return; }
+    if (p.active && p.kind == kind && p.blk == blk && memcmp(p.mid, mid, 4) == 0) { p.mask |= mask; return; }
     if (!p.active && slot < 0) slot = i;
   }
   if (slot < 0) return;                             // busy: drop (origin / other holders / retry cover it)
-  uint32_t spread = 2 * nfrags * _air_ms;
-  if (spread < OTA_RESERVE_SPREAD_MIN_MS) spread = OTA_RESERVE_SPREAD_MIN_MS;
   PendServe& p = _ps[slot];
-  memcpy(p.mid, mid, 4); p.blk = blk; p.mask = mask; p.proof = proof; p.active = true; p.tries = 0;
-  p.at = _now_ms + nfrags * _air_ms + (srngNext() % spread);   // at least one reply airtime: let others go first
+  memcpy(p.mid, mid, 4); p.blk = blk; p.mask = mask; p.kind = kind; p.active = true; p.tries = 0;
+  p.at = _now_ms + delay;
+}
+
+// Someone else gives an answer that we have queued: ours is not needed.
+void OtaManager::cancelServe(const uint8_t* mid, uint32_t blk, AnsKind kind) {
+  for (uint8_t i = 0; i < 4; i++) {
+    PendServe& p = _ps[i];
+    if (p.active && p.kind == kind && p.blk == blk && memcmp(p.mid, mid, 4) == 0) p.active = false;
+  }
 }
 
 void OtaManager::runPendingServes() {
@@ -586,24 +672,25 @@ void OtaManager::runPendingServes() {
     if (!p.active || (int32_t)(_now_ms - p.at) < 0) continue;
     // listen before serving: if someone is serving OTA data right now, postpone (a few times, then give up
     // — the origin or another holder is evidently answering, and the fetcher re-requests real holes)
-    if (!p.proof && _last_data_heard && (uint32_t)(_now_ms - _last_data_heard) < quiet) {
+    if (p.kind == ANS_DATA && _last_data_heard && (uint32_t)(_now_ms - _last_data_heard) < quiet) {
       if (++p.tries > 4) { p.active = false; continue; }
       p.at = _now_ms + quiet + (srngNext() % quiet);
       continue;
     }
     p.active = false;
-    if (p.proof) serveProofNow(p.mid, p.blk);
-    else if (p.mask) serveDataNow(p.mid, p.blk, p.mask);
+    switch (p.kind) {
+      case ANS_PROOF:    serveProofNow(p.mid, p.blk); break;
+      case ANS_MANIFEST: serveManifestNow(p.mid, p.mask); break;
+      case ANS_LEAVES:   serveLeavesNow(p.mid, p.mask); break;
+      default:           if (p.mask) serveDataNow(p.mid, p.blk, p.mask);
+    }
   }
 }
 
 void OtaManager::noteOverheardProof(const uint8_t* m, uint16_t n) {
   ProofMsg pm;
   if (!decode_proof(m, n, pm)) return;
-  for (uint8_t i = 0; i < 4; i++) {
-    PendServe& p = _ps[i];
-    if (p.active && p.proof && p.blk == pm.block_idx && memcmp(p.mid, pm.manifest_id, 4) == 0) p.active = false;
-  }
+  cancelServe(pm.manifest_id, pm.block_idx, ANS_PROOF);
 }
 
 // ---------------- fetch ----------------
@@ -662,6 +749,16 @@ void OtaManager::retryDiscovery() {
     if ((uint32_t)(_now_ms - s.query_ms) < wait) continue;
     scheduleQuery(s.seeder, s.digest);   // jittered + overhear-suppressed, like the first query
     return;                              // one at a time
+  }
+}
+
+// Autofetch gave up on a manifest that never arrived (e.g. many nodes fetching at once): ask the sources again
+// later. Bounded: retryDiscovery() counts these with the source's other queries.
+void OtaManager::rediscover() {
+  if (_autofetch == AUTOFETCH_OFF || _have_desired_mid || _desired_target) return;   // the operator's own fetch: report it
+  for (uint8_t i = 0; i < _n_src; i++) {
+    Source& s = _sources[i];
+    s.have_catalog = false; s.query_ms = _now_ms ? _now_ms : 1; if (!s.qtries) s.qtries = 1;
   }
 }
 
@@ -1185,6 +1282,7 @@ void OtaManager::commitWithProof(uint32_t idx, const uint8_t* proof, uint8_t n_p
 
 void OtaManager::poll(uint32_t now) {
   _now_ms = now;
+  if (trainAware() && !_tx_paused) runPendingServes();   // the holders' turns are shorter than the loop() tick
   if (_fstate != FETCHING || _tx_paused) return;
   proofHoldStep();
   heldRequestStep();
@@ -1262,7 +1360,8 @@ void OtaManager::submitRequest() {
 }
 
 void OtaManager::holdRequest() {
-  uint32_t spread = 2 * trainSlotMs(); if (spread < 500) spread = 500;
+  // Wider for every stalled retry: with many fetchers a fixed spread keeps colliding.
+  uint32_t spread = retrySpread(); if (spread < 500) spread = 500;
   _held = true; _held_since = _now_ms; _held_spread = rngNext() % spread;
 }
 
@@ -1275,7 +1374,7 @@ void OtaManager::recallRequest() {
 
 void OtaManager::heldRequestStep() {
   if (!_held) return;
-  if (trainAware() && (uint32_t)(_now_ms - _held_since) < OTA_TRAIN_MAX_PKTS * trainSlotMs()) {
+  if (trainAware() && (uint32_t)(_now_ms - _held_since) < OTA_TRAIN_MAX_PKTS * trainSlotMs() + _held_spread) {
     if (trainBusy()) return;
     uint32_t from = _held_since;                     // the spread counts from the end of the train
     if (_train_on && (int32_t)(_train_until - from) > 0) from = _train_until;
@@ -1302,7 +1401,11 @@ void OtaManager::fetchRetryStep() {
   // retry only after the expected reply time passed with NO progress (no new fragment / block / proof);
   // a proof is one packet, a block up to its fragment count
   uint32_t expect = _awaiting_proof ? 1 : (_fbs + OTA_FRAG_DATA - 1) / OTA_FRAG_DATA;
-  if (retryDue(expect)) { noteRetry(); submitRequest(); }
+  if (!retryDue(expect)) return;
+  noteRetry();
+  // Fetchers that lost the same packet stalled at the same instant and have the same timeout: without a random
+  // spread they retry together, collide again, and stay in step for good.
+  if (trainAware()) holdRequest(); else submitRequest();
 }
 
 void OtaManager::sendOwnProofReq() {
@@ -1477,9 +1580,11 @@ void OtaManager::loop() {
     // Retry GET_MANIFEST ONLY when a tick passed with no new fragment — re-bursting every tick would congest
     // the link and burn the retry cap while fragments are still arriving (mirrors FETCHING + WANT_LEAVES).
     // Give up after a cap of stalled retries so an unreachable mid doesn't pin the single fetch slot forever.
-    if (retryDue(2)) {                               // signed manifest = 2 fragments
-      if (++_mf_retries > OTA_MANIFEST_MAX_RETRY) { endManifestPhase(FAILED); return; }
+    if ((uint32_t)(_now_ms - _last_prog_ms) >= retryTimeout(2) + _retry_jitter) {   // signed manifest = 2 fragments
+      if (++_mf_retries > OTA_MANIFEST_MAX_RETRY) { endManifestPhase(FAILED); rediscover(); return; }
       noteRetry();
+      // every node that heard the same HAVE asked on the same instant: do not retry in step
+      if (trainAware()) _retry_jitter = (rngNext() >> 8) % retrySpread();
       GetManifestMsg gm; memcpy(gm.manifest_id, _fid, 4);
       // request only the manifest fragments still missing; 0xFFFF ("send all") until we know frag_total
       gm.want_mask = (_mf_total > 0) ? (uint16_t)(frag_full_mask(_mf_total) & ~_mf_mask) : 0xFFFF;
@@ -1531,9 +1636,11 @@ void OtaManager::on_message(const uint8_t* msg, uint16_t len) {
     case OTA_QUERY:        handleQuery(msg, len); break;
     case OTA_HAVE:         handleHave(msg, len); break;
     case OTA_GET_MANIFEST: handleGetManifest(msg, len); break;
-    case OTA_MANIFEST:     handleManifest(msg, len); break;
+    case OTA_MANIFEST:     { ManifestMsg mm; if (decode_manifest(msg, len, mm)) cancelServe(mm.manifest_id, 0, ANS_MANIFEST); }
+                           handleManifest(msg, len); break;
     case OTA_GET_LEAVES:   handleGetLeaves(msg, len); break;
-    case OTA_LEAVES:       handleLeaves(msg, len); break;
+    case OTA_LEAVES:       { LeavesMsg lm; if (decode_leaves(msg, len, lm)) cancelServe(lm.manifest_id, 0, ANS_LEAVES); }
+                           handleLeaves(msg, len); break;
     case OTA_REQ:          noteOverheardReq(msg, len); handleReq(msg, len); break;
     case OTA_DATA:         handleData(msg, len); noteOverheardData(msg, len); break;
     case OTA_REQ_PROOF:    handleReqProof(msg, len); break;
