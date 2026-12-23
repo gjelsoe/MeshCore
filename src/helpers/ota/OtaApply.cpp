@@ -430,7 +430,7 @@ bool ota_apply_detools_mota(const uint8_t* buf, uint32_t len, const SignerAllowl
 }
 #endif // OTA_FLASH_STORE
 
-bool ota_apply_mota_nrf52(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg) {
+bool ota_apply_mota_nrf52(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg, bool) {
   st = ApplyState(); strcpy(msg, "nRF52-only (ESP32 uses ota_apply_detools_mota)"); return false;
 }
 
@@ -484,7 +484,7 @@ static bool approve_staged(const MotaManifest& m, char* msg) {
 // Codec 5: a new bootloader. The bootloader checks the image again and has the MBR copy it (ota_delta.c);
 // the app is not touched. Stricter than an app update: repeater/sensor builds only, and signed by a trusted key.
 static bool apply_bootloader_nrf52(const uint8_t* buf, uint32_t len, const MotaManifest& m,
-                                   const SignerAllowlist& allow, ApplyState& st, char* msg) {
+                                   const SignerAllowlist& allow, ApplyState& st, char* msg, bool allow_older) {
   if (!mota_nrf52_role_keeps_extrafs_free()) { strcpy(msg, "bootloader updates over OTA: repeater and sensor only"); return false; }
   VerifyResult vr = ota_verify(buf, len, allow);
   st.sig_ok = vr.sig_ok; st.trusted = vr.trusted;
@@ -493,7 +493,7 @@ static bool apply_bootloader_nrf52(const uint8_t* buf, uint32_t len, const MotaM
   if (!vr.sig_ok)    { strcpy(msg, "bad signature"); return false; }
   if (!vr.trusted)   { strcpy(msg, "untrusted signer (pubkey not in allowlist)"); return false; }
   OtaBlCaps img;
-  const BlImageVerdict v = ota_bl_image_check(m, ota_bootloader_caps(), (const uint8_t*)(uintptr_t)MOTA_NRF52_BL_START, &img);
+  const BlImageVerdict v = ota_bl_image_check(m, ota_bootloader_caps(), (const uint8_t*)(uintptr_t)MOTA_NRF52_BL_START, &img, allow_older);
   if (v != BLI_OK) { snprintf(msg, 159, "refused: %s", ota_bl_verdict_text(v)); return false; }
   st.slot_ok = true;
   if (!approve_staged(m, msg)) return false;
@@ -503,7 +503,7 @@ static bool apply_bootloader_nrf52(const uint8_t* buf, uint32_t len, const MotaM
 }
 
 bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlist& allow,
-                          ApplyState& st, char* msg) {
+                          ApplyState& st, char* msg, bool allow_older_bl) {
   st = ApplyState();
   MotaManifest m;
   if (!mota_parse(buf, len, m)) { strcpy(msg, "parse failed"); return false; }
@@ -511,7 +511,7 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
     st.image_size = m.image_size;
     memcpy(st.image_hash, m.image_hash, 32);
     st.manifest_ok = true;
-    return apply_bootloader_nrf52(buf, len, m, allow, st, msg);
+    return apply_bootloader_nrf52(buf, len, m, allow, st, msg, allow_older_bl);
   }
   if (m.is_full() || (m.codec_id != CODEC_DETOOLS_INPLACE && m.codec_id != CODEC_DETOOLS_INPLACE_LZMA)) {
     strcpy(msg, "not an in-place delta"); return false; }
@@ -594,7 +594,7 @@ bool ota_apply_set_manifest(const uint8_t*, uint32_t, const SignerAllowlist&, Ap
 bool ota_apply_verify_slot(ApplyState&) { return false; }
 bool ota_apply_commit() { return false; }
 bool ota_apply_detools_mota(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg) { st = ApplyState(); strcpy(msg, "unsupported"); return false; }
-bool ota_apply_mota_nrf52(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg) { st = ApplyState(); strcpy(msg, "unsupported"); return false; }
+bool ota_apply_mota_nrf52(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg, bool) { st = ApplyState(); strcpy(msg, "unsupported"); return false; }
 void ota_reboot_to_apply() {}
 uint8_t ota_bootloader_last_rc() { return 0; }
 

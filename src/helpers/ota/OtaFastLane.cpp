@@ -75,7 +75,7 @@ uint8_t OtaFastLane::format_log(char* out, uint16_t cap, uint8_t page, uint32_t 
         case LOG_LANE_BUSY:    snprintf(tok, sizeof tok, " LANE*%u.%u", s, d); break;
         case LOG_LANE_REFUSED: snprintf(tok, sizeof tok, " LANE?%u.%u", s, d); break;
         case LOG_BACK:         snprintf(tok, sizeof tok, " BACK%u.%u", s, d); break;
-        case LOG_STUCK:        snprintf(tok, sizeof tok, " STUCK%u.%u", s, d); break;
+        case LOG_STUCK:        snprintf(tok, sizeof tok, " BACK?%u.%u", s, d); break;
         case LOG_BLOCKS:       snprintf(tok, sizeof tok, " BLK+%u@%u.%u", (unsigned)e.arg, s, d); break;
         default:               tok[0] = 0; break;
       }
@@ -128,7 +128,7 @@ void OtaFastLane::back(uint32_t now, const char* why) {
   if (_on_lane) { if (_radio && _radio(_ctx, nullptr)) _on_lane = false; else _restore = true; }
   if (_log_on) log(now, _restore ? LOG_STUCK : LOG_BACK, 0);
   _st = IDLE;
-  _offer_pending = false;
+  _offer_pending = _refuse_pending = false;
   _result = why;
   _retry_at = now + FL_RETRY_AFTER_MS;         // fetcher: a failed attempt may be retried after a pause
 }
@@ -151,18 +151,21 @@ void OtaFastLane::on_message(const uint8_t* msg, uint16_t len, uint32_t now, Ota
         return;
       }
       if (log_open(now) && !to_me_as_fetcher) log_msg(now, false, f.type, 0);   // during / just after an attempt
-      if (_st != IDLE) return;                 // one fetcher at a time
       if (to_me_as_fetcher) return;            // our own (echo)
+      if (_on_lane || _restore) return;        // not on the main channel: nobody there would hear an answer
+      if (_st != IDLE && memcmp(f.fetcher, _peer, 4) == 0) return;   // a late copy from the node we are pairing with
       if (!m.holdsFully(f.mid)) return;         // we can't serve all of it: stay quiet
       uint16_t code = OFFER_OK;
       if (!supported || !preset.active() || !preset.valid()) code = OFFER_NO_LANE;
       else if (f.tag != preset.tag())                       code = OFFER_DIFFERS;
-      else if (_st != IDLE)                                 code = OFFER_BUSY;
-      _offer.type = OTA_FL_OFFER; memcpy(_offer.mid, f.mid, 4); memcpy(_offer.fetcher, f.fetcher, 4);
-      memcpy(_offer.seeder, _self, 4); _offer.tag = preset.tag(); _offer.arg = code;
-      _offer_pending = true;
-      _offer_at = now + (uint32_t)(_self[0] % 8) * 100;   // de-sync several seeders
-      if (code == OFFER_OK) {
+      else if (_st != IDLE)                                 code = OFFER_BUSY;   // one fetcher at a time
+      FlMsg& o = code == OFFER_OK ? _offer : _refuse;
+      o.type = OTA_FL_OFFER; memcpy(o.mid, f.mid, 4); memcpy(o.fetcher, f.fetcher, 4);
+      memcpy(o.seeder, _self, 4); o.tag = preset.tag(); o.arg = code;
+      const uint32_t at = now + (uint32_t)(_self[0] % 8) * 100;   // de-sync several seeders
+      if (code != OFFER_OK) { _refuse_pending = true; _refuse_at = at; }
+      else {
+        _offer_pending = true; _offer_at = at;
         _st = S_OFFERED; _t0 = now; memcpy(_mid, f.mid, 4); memcpy(_peer, f.fetcher, 4);
         log_start(now, true); log_msg(now, false, f.type, 0);
       }
@@ -216,19 +219,22 @@ void OtaFastLane::on_message(const uint8_t* msg, uint16_t len, uint32_t now, Ota
   }
 }
 
+void OtaFastLane::send_queued(uint32_t now, bool& pending, uint32_t at, const FlMsg& f) {
+  if (!pending || (int32_t)(now - at) < 0) return;
+  pending = false;
+  if (!_send || _on_lane) return;
+  uint8_t b[18]; uint16_t n = encode_fl(b, sizeof b, f);
+  if (n) { _send(_ctx, b, n); if (log_open(now)) log_msg(now, true, OTA_FL_OFFER, f.arg); }
+}
+
 void OtaFastLane::loop(uint32_t now, OtaManager& m, bool tx_idle) {
   _now = now;
   if (_restore) {                               // a switch back that was refused: retry until it works
     if (_radio && _radio(_ctx, nullptr)) { _restore = false; _on_lane = false; if (_log_on) log(now, LOG_BACK, 0); }
     return;
   }
-  if (_offer_pending && (int32_t)(now - _offer_at) >= 0) {
-    _offer_pending = false;
-    if (_send) {
-      uint8_t b[18]; uint16_t n = encode_fl(b, sizeof b, _offer);
-      if (n) { _send(_ctx, b, n); if (log_open(now)) log_msg(now, true, OTA_FL_OFFER, _offer.arg); }
-    }
-  }
+  send_queued(now, _offer_pending, _offer_at, _offer);
+  send_queued(now, _refuse_pending, _refuse_at, _refuse);
   if (_on_lane && _st != F_DONE && (uint32_t)(now - _lane_since) >= FL_MAX_MS) {   // bounds every state
     if (_st == F_ACTIVE || _st == F_PING) finish(now, "time limit");
     else back(now, "time limit");
@@ -256,14 +262,13 @@ void OtaFastLane::loop(uint32_t now, OtaManager& m, bool tx_idle) {
       return;
     }
     case F_ASKED: {
-      // repeat REQ like GO: the seeder may be transmitting a block (deaf) when the first one arrives
+      // repeat REQ like GO: the seeder may be transmitting a block (deaf) when the first one arrives. A
+      // refusal does not end this: it speaks for one neighbour only, another may still offer.
       static const uint8_t none[4] = {0, 0, 0, 0};
-      const bool answered = _worst != 0xFFFF;   // a refusal came in: no point asking again
-      if (!answered && _reqs < FL_GO_TRIES && (uint32_t)(now - _last_ms) >= FL_GO_EVERY_MS) {
+      if (_reqs < FL_GO_TRIES && (uint32_t)(now - _last_ms) >= FL_GO_EVERY_MS) {
         send(OTA_FL_REQ, _self, none, (uint16_t)(m.blocksTotal() - m.blocksHave())); _reqs++; _last_ms = now;
       }
-      if ((answered || _reqs >= FL_GO_TRIES) && (uint32_t)(now - _last_ms) >= FL_OFFER_WAIT_MS) {
-        if (_worst == OFFER_DIFFERS || _worst == OFFER_NO_LANE) _no_retry = true;   // asking again won't help
+      if (_reqs >= FL_GO_TRIES && (uint32_t)(now - _last_ms) >= FL_OFFER_WAIT_MS) {
         back(now, _worst == OFFER_DIFFERS ? "neighbour's fastlane settings differ"
                 : _worst == OFFER_BUSY    ? "neighbour busy with another fastlane"
                 : _worst == OFFER_NO_LANE ? "neighbour has no fastlane"
@@ -291,13 +296,13 @@ void OtaFastLane::loop(uint32_t now, OtaManager& m, bool tx_idle) {
       if (tx_idle || (uint32_t)(now - _t0) >= FL_SWITCH_MAX_MS) {
         bool fetcher = (_st == F_SWITCH);
         if (!switch_to_lane(now, tx_idle)) return;
-        if (fetcher) { _st = F_PING; _pings = 0; send(OTA_FL_PING, _self, _peer); _pings++; _last_ms = now; }
+        if (fetcher) { _st = F_PING; _pings = 0; }    // first PING after FL_FIRST_PING_MS
         else         { _st = S_WAIT_PING; }
       }
       return;
     case F_PING:
       if ((uint32_t)(now - _t0) >= FL_RENDEZVOUS_MS) { back(now, "no contact on the fastlane"); return; }
-      if ((uint32_t)(now - _last_ms) >= FL_PING_EVERY_MS) { send(OTA_FL_PING, _self, _peer); _pings++; _last_ms = now; }
+      if ((uint32_t)(now - _last_ms) >= (_pings ? (uint32_t)FL_PING_EVERY_MS : (uint32_t)FL_FIRST_PING_MS)) { send(OTA_FL_PING, _self, _peer); _pings++; _last_ms = now; }
       return;
     case F_ACTIVE: {
       const uint8_t* fid = m.fetchManifestId();

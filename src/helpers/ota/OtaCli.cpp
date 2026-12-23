@@ -4,6 +4,7 @@
 #include "FolderMotaStore.h"   // `ota pull <#> folder` destination (set_mid on the connected folder store)
 #include "OtaVerify.h"
 #include "OtaSelf.h"
+#include "OtaFit.h"       // ota_fit_short(): why autofetch skipped an update
 #include "OtaTargets.h"   // ota_target_env_name(): human-readable name for a target_id (no string on the wire)
 #include "OtaBlImage.h"   // ota_bl_target_id(): the target of a bootloader image for this board
 #if defined(NRF52_PLATFORM)
@@ -142,14 +143,14 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
   if (is_cmd(a, "help|?|h", &rest)) {
     snprintf(reply, 160,
       "OTA: status | ls | get <#> | install | update <mid8> | nudge <pub> <mid8> | host | cancel | "
-      "announce | self | folder | config | key | boot. Try `ota ls`.");
+      "announce | self | prev | folder | config | key | boot");
 
   // ---- inventory dashboard: running fw (self), the one fetch session, serving state ----
   } else if (*a == 0 || is_cmd(a, "status|st", &rest)) {
     SelfFwInfo fi; bool s = ota_self_firmware(fi);
     char selfhx[9]; if (s && fi.valid) mesh::Utils::toHex(selfhx, fi.body_hash, 4); else strcpy(selfhx, "?");
     OtaManager::FetchState fs = c.manager.fetchState();
-    char dl[80];
+    char dl[96];
     if (fs == OtaManager::IDLE) {
       // prev-delta goes here, early in the line: appended at the end it fell past the 160-char cut on nRF52
       // (the bl:/blrc: part comes first there), so a node that served its delta never showed it.
@@ -168,6 +169,10 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
       unsigned pct = tot ? (unsigned)((uint64_t)have * 100 / tot) : 0;
       unsigned age = c.session_started_ms ? (unsigned)((millis() - c.session_started_ms) / 1000) : 0;
       snprintf(dl, sizeof dl, "download: %s %u/%u (%u%%) id=%s %us", state_word(fs), have, tot, pct, midhx, age);
+      if (c.manager.blocksShared()) {      // blocks that came for free: a neighbour fetched them, we listened
+        size_t l = strlen(dl);
+        snprintf(dl + l, sizeof dl - l, " shared:%u", (unsigned)c.manager.blocksShared());
+      }
       // a nudge asked to install, but this node has `autoinstall off`: it waits for `ota install` (Mesh::loop)
       if (fs == OtaManager::COMPLETE && c.manager.oneshot_active() && c.manager.oneshot_install()
           && c.manager.oneshot_trusted_only() && c.autoinstall != OtaContext::AUTOINSTALL_TRUSTED
@@ -222,8 +227,8 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     if (c.fastlane.state() >= OtaFastLane::S_OFFERED && n < 130) {   // fastlane, seeder side
       n += snprintf(reply + n, 160 - n, " | fastlane:%s", fl_state_word(c.fastlane.state()));
     }
-    if (c.air.limited() && n < 140                     // OTA airtime share used up: transfers wait for it
-        && c.air.avail_ms(millis()) < (uint32_t)(c.manager.airtime_ms() * c.air.duty)) {   // < one full packet
+    if (n < 140 && c.ota_air_blocked(millis(), (uint32_t)(c.manager.airtime_ms() * c.air.duty))) {   // < one full packet left
+      // OTA airtime share used up (this channel's: main or fastlane): transfers wait for it
       n += snprintf(reply + n, 160 - n, " | air:used up (`ota config airtime`)");
     }
     if (c.manager.host_state() == OtaManager::HOST_IMPORTING && n < 135) {   // `ota host` copy in progress
@@ -288,6 +293,13 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
       bool on = cur && memcmp(cur, h->mid, 4) == 0;
       // Tag the active session by real fetch state (not always "downloading" — COMPLETE is ready).
       const char* tag = "";
+      char skip[28];
+      uint8_t why = 0;
+      if (!on && c.manager.fit_refused(h->mid, &why)) {      // autofetch looked at it and left it
+        snprintf(skip, sizeof skip, " [skipped: %s]", ota_fit_short(why)); tag = skip;
+      } else if (!on && c.manager.blocked(h->mid)) {
+        tag = " [skipped: failed here]";                     // rolled back / refused by the bootloader
+      }
       if (on) {
         if (fs == OtaManager::COMPLETE)      tag = " [ready]";
         else if (fs == OtaManager::PAUSED)   tag = " [paused]";
@@ -443,10 +455,30 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     // of the loop instead (like auto-install), then reboots once this reply has been transmitted. A refusal
     // shows in `ota status` ("refused: ...").
     c.last_refusal[0] = 0;
+    c.install_force = strncmp(rest, "force", 5) == 0 && (rest[5] == 0 || rest[5] == ' ');   // older bootloader too
     c.install_requested = true;
     char midhx[9]; mesh::Utils::toHex(midhx, c.manager.fetchManifestId(), 4);
     snprintf(reply, 160, "OK installing %s: verifying, then rebooting to apply (if refused: `ota status` says why)",
              midhx);
+
+  // ---- the delta that produced the running firmware, still offered to neighbours on the old one ----
+  } else if (is_cmd(a, "prev", &rest)) {
+    if (strncmp(rest, "off", 3) == 0 && (rest[3] == 0 || rest[3] == ' ')) {
+      const bool was = c.tail_src.active();
+      c.prev_off = true;                                   // also when it has not been opened yet (boot guard trial)
+      c.tail_src.close(); c.tail_why = "off";
+      c.manager.set_static_source(nullptr);
+      if (was) c.manager.announce();                       // our set changed: neighbours ask for the new list
+      strcpy(reply, was ? "OK prev-delta no longer offered (until reboot)" : "OK prev-delta stays off until reboot");
+    } else if (*rest) {
+      strcpy(reply, "usage: ota prev [off]");
+    } else if (c.tail_src.active()) {
+      char tm[9]; mesh::Utils::toHex(tm, c.tail_src.mid(), 4);
+      snprintf(reply, 160, "prev-delta: offering %s (%u blocks). `ota prev off` stops it until reboot", tm,
+               (unsigned)c.tail_src.desc().block_count);
+    } else {
+      snprintf(reply, 160, "prev-delta: none (%s)", c.prev_off ? "off until reboot" : c.tail_why ? c.tail_why : "not checked yet");
+    }
 
   // ---- external folder relay: advertise + serve `.mota` from a host daemon over the seeder UART, so the
   //      node hosts MANY images (any architecture) it doesn't hold in flash. Trustless (fetchers verify). --
@@ -631,9 +663,9 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
       unsigned duty = (unsigned)(c.air.duty * 100.0f + 0.5f);
       unsigned per_h = (unsigned)((uint64_t)c.air.cap_ms() * 3600000ULL / (c.air.window_ms ? c.air.window_ms : 1) / 1000);
       if (c.air.limited())
-        snprintf(reply, 160, "%sota airtime: %u%% of duty %u%% = %u s/h | left %lu s | OTA TX since boot %lu s",
+        snprintf(reply, 160, "%sota airtime: %u%% of duty %u%% = %u s/h | left %lu of %lu s | OTA TX since boot %lu s",
                  *v ? "OK (saved) " : "", (unsigned)c.air.pct, duty, per_h,
-                 (unsigned long)(c.air.avail_ms(now) / 1000), (unsigned long)(c.air.used_ms() / 1000));
+                 (unsigned long)(c.air.avail_ms(now) / 1000), (unsigned long)(c.air.bucket_ms() / 1000), (unsigned long)(c.air.used_ms() / 1000));
       else
         snprintf(reply, 160, "%sota airtime: off (only the node's duty %u%%) | OTA TX since boot %lu s",
                  *v ? "OK (saved) " : "", duty, (unsigned long)(c.air.used_ms() / 1000));
@@ -643,6 +675,23 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
       if (strncmp(v, "log", 3) == 0 && (v[3] == 0 || v[3] == ' ')) {   // timeline of the last attempt (debugging)
         long pg = strtol(v + 3, nullptr, 10);
         fl.format_log(reply, 160, (uint8_t)(pg < 1 ? 1 : pg > 255 ? 255 : pg), millis());
+        return true;
+      }
+      if (strncmp(v, "airtime", 7) == 0 && (v[7] == 0 || v[7] == ' ')) {   // OTA share while on the lane
+        const char* w = v + 7; while (*w == ' ') w++;
+        if (*w) {
+          long pc = (*w >= '0' && *w <= '9') ? atol(w) : -1;
+          if (pc < 1 || pc > 100) { strcpy(reply, "ERR usage: ota config fastlane airtime <1..100>  (% of this node's duty budget)"); return true; }
+          c.lane_air.pct = (uint8_t)pc; c.lane_air.reset(); c.config_dirty = true;
+        }
+        unsigned duty = (unsigned)(c.lane_air.duty * 100.0f + 0.5f);
+        if (c.lane_limited())
+          snprintf(reply, 160, "%sfastlane airtime: %u%% of duty %u%% = %lu s/h | left %lu s", *w ? "OK (saved) " : "",
+                   (unsigned)c.lane_air.pct, duty,
+                   (unsigned long)((uint64_t)c.lane_air.cap_ms() * 3600ULL / (c.lane_air.window_ms ? c.lane_air.window_ms : 1)),
+                   (unsigned long)(c.lane_air.avail_ms(millis()) / 1000));
+        else
+          snprintf(reply, 160, "%sfastlane airtime: 100%% (only the node's duty %u%%)", *w ? "OK (saved) " : "", duty);
         return true;
       }
       if (*v) {

@@ -93,12 +93,23 @@ struct OtaContext {
   OtaRegion region;
   // `ota config airtime <pct>|off`: OTA TX (own + relayed) limited to this share of the duty budget (persisted).
   OtaAirtime air;
+  // `ota config fastlane airtime <pct>`: the same kind of limit while on the fastlane (persisted). Default
+  // 100 % = no limit besides the node's own duty budget. No burst limit: the lane is there to go fast.
+  OtaAirtime lane_air = lane_airtime();
+  static OtaAirtime lane_airtime() { OtaAirtime a; a.pct = 100; a.burst_ms = 0; return a; }
+  bool lane_limited() const { return lane_air.pct > 0 && lane_air.pct < 100; }
+  // No room for one more full packet (`cost_ms`) in the budget of the channel we are on.
+  bool ota_air_blocked(uint32_t now, uint32_t cost_ms) {
+    if (fastlane.on_lane()) return lane_limited() && !lane_air.allow(now, cost_ms);
+    return air.limited() && !air.allow(now, cost_ms);
+  }
   // `ota config fastlane <MHz> <kHz> <sf> <cr>|off`: preset + handshake state (preset persisted).
   OtaFastLane fastlane;
   // The delta that produced the running firmware, re-served to neighbours still on the old base
   // (ota_open_tail, once after boot when the boot guard has confirmed the image).
   TailMotaSource tail_src;
   const char* tail_why = nullptr;
+  bool prev_off = false;          // `ota prev off`: don't offer that delta until the next reboot
   bool host_set() const { return host_mid[0] | host_mid[1] | host_mid[2] | host_mid[3]; }
   char     hw_id[33] = {0};                 // this device's hardware tag (from board.getOtaHwId(), set in begin)
 
@@ -129,7 +140,9 @@ struct OtaContext {
   // manual `ota applydelta` and the auto-install path.
   // operator: an explicit `ota install` / `ota update` (local or remote admin). Only then is a bootloader image
   // (codec 5) installed; auto-install and nudges leave it staged with a note.
-  bool apply_fetched(char* msg, bool operator_request = false) {
+  // allow_older_bl (`ota install force`): a bootloader image older than the running one is accepted too.
+  bool apply_fetched(char* msg, bool operator_request = false, bool allow_older_bl = false) {
+    (void)allow_older_bl;            // nRF52 only
     manager.clear_probe_note();      // from here on a refusal reason is about the staged update itself
     if (!operator_request && staged_codec() == CODEC_BOOTLOADER) {
       snprintf(msg, 96, "bootloader update fetched: install it with `ota install`");
@@ -153,7 +166,7 @@ struct OtaContext {
     }
     bool ok;
 #if defined(NRF52_PLATFORM)
-    ok = ota_apply_mota_nrf52(fetch_store.data(), fetch_store.staged_size(), allow, apply_st, msg);
+    ok = ota_apply_mota_nrf52(fetch_store.data(), fetch_store.staged_size(), allow, apply_st, msg, allow_older_bl);
 #elif defined(ESP32_PLATFORM) && defined(OTA_FLASH_STORE)
     ok = ota_apply_detools_mota(fetch_store, allow, apply_st, msg);
 #else
@@ -183,6 +196,7 @@ struct OtaContext {
   // can run deep inside packet reception (remote admin over LoRa), and verifying there (SHA-256 + Ed25519 on
   // top of the receive path's buffers) overflowed the nRF52 loop task's stack: the node hung, never rebooted.
   bool     install_requested = false;
+  bool     install_force = false;   // `ota install force`: also accept an OLDER bootloader image (codec 5)
   uint32_t apply_at = 0;         // earliest reboot time (lets the reply get queued + start sending)
   uint32_t apply_hard = 0;       // hard cap, in case the TX queue never idles on a busy node
 
@@ -227,7 +241,9 @@ struct OtaContext {
   // still there). Returns true when it detached; the caller re-announces. Polled from the mesh loop.
   bool folder_link_lost() {
 #if defined(OTA_FOLDER_SERIAL)
-    if (!folder_active || !folder_src().dead()) return false;
+    if (!folder_active) return false;
+    folder_src().keepalive();        // an idle folder: is the host still there?
+    if (!folder_src().dead()) return false;
     detach_folder();
     OTA_FOLDER_SERIAL_STREAM.println("  -> OTA folder detached: the host stopped answering (`ota folder on` re-attaches)");
     return true;

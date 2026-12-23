@@ -34,6 +34,7 @@ enum BlImageVerdict : uint8_t {
   BLI_NOT_OTA,         // would not apply format 3 in-place deltas with a journal, or take another bootloader
   BLI_RUNNING_OLD,     // the running bootloader does not install bootloader images / has no board name
   BLI_SAME,            // identical to the running bootloader
+  BLI_OLDER,           // a lower version than the running one (`ota install force` installs it anyway)
 };
 
 inline const char* ota_bl_verdict_text(BlImageVerdict v) {
@@ -46,14 +47,16 @@ inline const char* ota_bl_verdict_text(BlImageVerdict v) {
     case BLI_NOT_OTA:     return "new bootloader could not apply OTA deltas";
     case BLI_RUNNING_OLD: return "this bootloader cannot install bootloader images";
     case BLI_SAME:        return "already running this bootloader";
+    case BLI_OLDER:       return "older than this bootloader (`ota install force`)";
   }
   return "?";
 }
 
 // `m` is a parsed .mota (image hash checked separately: mota_check_image_hash_full). `running` is the marker
-// of the bootloader on this device, `running_img` its region (MOTA_BL_IMAGE_SIZE bytes) or null.
+// of the bootloader on this device, `running_img` its region (MOTA_BL_IMAGE_SIZE bytes) or null. allow_older
+// skips only the version check (the bootloader itself has none); a version of 0 is unknown and never "older".
 inline BlImageVerdict ota_bl_image_check(const MotaManifest& m, const OtaBlCaps& running, const uint8_t* running_img,
-                                         OtaBlCaps* image_caps = nullptr) {
+                                         OtaBlCaps* image_caps = nullptr, bool allow_older = false) {
   if (m.codec_id != CODEC_BOOTLOADER || !m.is_full() || !m.payload || m.image_size != MOTA_BL_IMAGE_SIZE
       || m.payload_size != MOTA_BL_IMAGE_PAD + MOTA_BL_IMAGE_SIZE) return BLI_NOT_BL;
   if (!running.present || !(running.codec_mask & (1u << CODEC_BOOTLOADER)) || !(running.features & MOTA_BL_FEAT_EXT))
@@ -71,6 +74,7 @@ inline BlImageVerdict ota_bl_image_check(const MotaManifest& m, const OtaBlCaps&
   if (c.apply_abi < MOTA_FORMAT_VER || !(c.codec_mask & (1u << CODEC_DETOOLS_INPLACE))
       || !(c.codec_mask & (1u << CODEC_BOOTLOADER)) || !(c.features & MOTA_BL_FEAT_JOURNAL)) return BLI_NOT_OTA;
   if (running_img && memcmp(img, running_img, MOTA_BL_IMAGE_SIZE) == 0) return BLI_SAME;
+  if (!allow_older && c.bl_version && running.bl_version && c.bl_version < running.bl_version) return BLI_OLDER;
   return BLI_OK;
 }
 

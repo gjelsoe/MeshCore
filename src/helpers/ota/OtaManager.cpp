@@ -742,7 +742,7 @@ bool OtaManager::wantRow(const uint8_t* mid, uint32_t target, uint8_t codec, uin
 // Forget the block currently being reassembled / awaited (back to NO_BLOCK). Safe to call between blocks:
 // the next DATA fragment re-derives the slice mask for whatever block it belongs to.
 void OtaManager::clearReassembly() {
-  _proof_hold = false;
+  _proof_hold = false; _held = false;
   _reasm_block = NO_BLOCK; _reasm_mask = 0; _reasm_need = 0; _awaiting_proof = false; _early_pf_n = 0;
 }
 
@@ -818,8 +818,8 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
   // An automatic fetch (autofetch saw an advert; no operator chose this mid): refuse an image this node cannot
   // or should not use — a delta for other firmware, the image it already runs, an older version — before any
   // block, and remember it so the neighbour that keeps advertising it does not start the same fetch again.
-  if (!_have_desired_mid && !_desired_target && !_os_active && _fit && !_fit(_fit_ctx, mf, (uint16_t)mfl)) {
-    memcpy(_unfit[_unfit_i], _fid, 4); _unfit_i = (uint8_t)((_unfit_i + 1) & 3); if (_unfit_n < 4) _unfit_n++;
+  if (!_have_desired_mid && !_desired_target && !_os_active && _fit && !fitOk(mf, (uint16_t)mfl)) {
+    memcpy(_unfit[_unfit_i], _fid, 4); _unfit_why[_unfit_i] = _fit_why; _unfit_i = (uint8_t)((_unfit_i + 1) & 3); if (_unfit_n < 4) _unfit_n++;
     OTA_DBG("OTA: auto-fetched mota does not fit this node -> skipped\n");
     endManifestPhase(IDLE); return;
   }
@@ -863,7 +863,7 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
 
   _fflags = mf[MOTA_OFF_FLAGS];   // manifest flags (FULL/SIGNED) of the fetch in progress (auto-install gate)
   _fpoff = payload_off; _floff = leaves_off; _fpsize = payload_size; _fbc = bc; _fbs = bs;
-  _ftotal = total; _have = 0;
+  _ftotal = total; _have = 0; _shared = 0; _asked_block = NO_BLOCK;
   clearReassembly(); clearXSlots();              // fresh transfer: drop any prior per-block state
   _loop_last_have = 0; _loop_last_mask = 0;
   if (_rng == 0) seedBlockRng();
@@ -984,7 +984,7 @@ bool OtaManager::resumeStaged(const uint8_t* want_mid, bool check_fit) {
   _fpoff = payload_off; _floff = leaves_off; _fpsize = m.payload_size; _fbc = bc; _fbs = bs;
   _ftotal = total;
   _last_gain_ms = _now_ms;
-  _have = 0;
+  _have = 0; _shared = 0; _asked_block = NO_BLOCK;
   for (uint32_t i = 0; i < bc; i++) if (blockPresent(i)) _have++;   // count blocks whose leaf survived
   // The flash stores keep the 5-byte trailer in RAM until finalize(), so after a reboot it is gone unless the
   // container had been finalized: put it back, or a resumed download would end WITHOUT a trailer in flash
@@ -1098,6 +1098,7 @@ bool OtaManager::commitBlock(uint32_t idx, const uint8_t* buf) {
     _fstate = PAUSED; clearReassembly(); clearXSlots(); return false;
   }
   _have++;
+  if (idx != _asked_block) _shared++;                               // came with a peer's request, not ours
   noteProgress(); _last_gain_ms = _now_ms;
   int xi = xslotFind(idx); if (xi >= 0) _xs[xi].block = NO_BLOCK;   // never keep a committed block in a slot
   OTA_DBG("OTA: block %u OK  have=%u/%u\n", (unsigned)idx, (unsigned)_have, (unsigned)_fbc);
@@ -1108,7 +1109,7 @@ void OtaManager::afterCommit(bool request_next) {
   // periodically persist progress (meta/leaf page + open payload) so a reboot can resume (no-op for RAM);
   // cadence is runtime-tunable via `ota config checkpoint <N>` (0 = never)
   if (_checkpoint_blocks && _have % _checkpoint_blocks == 0) _fetch->checkpoint();
-  if (_have < _fbc) { if (request_next) requestMissing(); return; }
+  if (_have < _fbc) { if (request_next) submitRequest(); return; }
   finishTransfer();                                           // all blocks present
 }
 
@@ -1152,6 +1153,7 @@ void OtaManager::handleData(const uint8_t* m, uint16_t n) {
   if (!(_reasm_mask & (1u << kf))) noteProgress();
   _reasm_mask |= (uint16_t)(1u << kf);
   if (_reasm_mask != _reasm_need || _awaiting_proof) return;  // wait for all slices (or proof already asked)
+  _held = false;                                              // a held request has nothing left to ask for
   // block fully reassembled. Its proof may already be here (sent right behind the first burst, a fragment of
   // which was lost and re-requested): verify and commit now.
   if (_early_pf_n && _early_pf_blk == idx) {
@@ -1187,20 +1189,111 @@ void OtaManager::commitWithProof(uint32_t idx, const uint8_t* proof, uint8_t n_p
 void OtaManager::poll(uint32_t now) {
   _now_ms = now;
   if (_fstate != FETCHING || _tx_paused) return;
-  if (_proof_hold && (int32_t)(_now_ms - _proof_hold_at) >= 0) sendOwnProofReq();
+  proofHoldStep();
+  heldRequestStep();
   if (_solo && _pkt_ms) fetchRetryStep();          // fastlane: recover a loss now, not at the next 3 s tick
 }
 
+// ---- fragment-train wait ----
+//
+// A and C fetch from B; each hears B but not always the other. A's REQ, sent into the gap between two of the
+// fragments B is sending to C, collides with B's next one (and B, transmitting, is deaf to it anyway).
+// Listen-before-talk cannot see a train, but its length is known: the REQ says which fragments were asked for,
+// and each fragment says where in the block it is.
+
+void OtaManager::rememberTrainReq(const uint8_t* mid, uint32_t blk, uint16_t mask) {
+  for (uint8_t i = 0; i < 4; i++)
+    if (_treq[i].blk == blk && memcmp(_treq[i].mid, mid, 4) == 0) { _treq[i].mask = mask; return; }
+  TrainReq& t = _treq[_treq_i]; _treq_i = (uint8_t)((_treq_i + 1) & 3);
+  memcpy(t.mid, mid, 4); t.blk = blk; t.mask = mask;
+}
+
+// The channel is taken for `pkts` more packets by the train of (mid, blk). The newest estimate wins for the same
+// train (it gets shorter with every fragment); a second train heard meanwhile only extends the wait.
+void OtaManager::expectTrain(const uint8_t* mid, uint32_t blk, uint32_t pkts) {
+  if (!trainAware()) return;
+  uint32_t until = _now_ms + pkts * trainSlotMs();
+  bool same = _train_on && _train_blk == blk && memcmp(_train_mid, mid, 4) == 0;
+  if (trainBusy() && !same && (int32_t)(until - _train_until) <= 0) return;
+  memcpy(_train_mid, mid, 4); _train_blk = blk; _train_until = until; _train_on = true;
+}
+
+void OtaManager::noteTrainReq(const uint8_t* m, uint16_t n) {
+  ReqMsg rq;
+  if (!trainAware() || !decode_req(m, n, rq)) return;
+  rememberTrainReq(rq.manifest_id, rq.block_idx, rq.want_mask);
+  // our own request coming back from a relay is not a peer
+  if (_fstate == FETCHING && rq.block_idx == _asked_block && memcmp(rq.manifest_id, _fid, 4) == 0) return;
+  _peer_active = true; _peer_active_at = _now_ms;
+  expectTrain(rq.manifest_id, rq.block_idx, 2);     // room for the first fragment; that one tells the rest
+}
+
+void OtaManager::noteTrainData(const uint8_t* m, uint16_t n) {
+  DataMsg dm;
+  if (!trainAware() || !decode_data(m, n, dm)) return;
+  const uint32_t k = dm.frag_off / OTA_FRAG_DATA;
+  if (k >= 16) return;
+  // fragments of the whole block: known for our own mota; else a short fragment is the last one, and a full one
+  // may be followed by the rest of a 1 KB block
+  uint32_t nf;
+  if (_fstate == FETCHING && memcmp(dm.manifest_id, _fid, 4) == 0 && dm.block_idx < _fbc)
+    nf = (blockLen(dm.block_idx) + OTA_FRAG_DATA - 1) / OTA_FRAG_DATA;
+  else
+    nf = dm.data_len < OTA_FRAG_DATA ? k + 1 : (OTA_MAX_BLOCK + OTA_FRAG_DATA - 1) / OTA_FRAG_DATA;
+  uint16_t mask = frag_full_mask(nf);                // REQ not heard (hidden fetcher): assume the whole block
+  for (uint8_t i = 0; i < 4; i++)
+    if (_treq[i].blk == dm.block_idx && memcmp(_treq[i].mid, dm.manifest_id, 4) == 0) { mask &= _treq[i].mask; break; }
+  uint32_t left = (uint32_t)__builtin_popcount((uint32_t)mask >> (k + 1));
+  if (mask == frag_full_mask(nf)) left++;            // the proof goes out behind a whole block
+  expectTrain(dm.manifest_id, dm.block_idx, left);
+}
+
+void OtaManager::noteTrainProof(const uint8_t* m, uint16_t n) {
+  ProofMsg pm;
+  if (!trainAware() || !decode_proof(m, n, pm)) return;
+  if (_train_on && _train_blk == pm.block_idx && memcmp(_train_mid, pm.manifest_id, 4) == 0) _train_until = _now_ms;
+}
+
+// Our next request: at once, unless someone else's train is on the air. While other fetchers are active it also
+// waits the random spread, or everyone who heard the train end would start on the same instant.
+void OtaManager::submitRequest() {
+  bool peers = _peer_active && (uint32_t)(_now_ms - _peer_active_at) < 2 * OTA_TRAIN_MAX_PKTS * trainSlotMs();
+  if (!trainAware() || (!trainBusy() && !peers)) { _held = false; requestMissing(); return; }
+  if (_held) return;
+  uint32_t spread = 2 * trainSlotMs(); if (spread < 500) spread = 500;
+  _held = true; _held_since = _now_ms; _held_spread = rngNext() % spread;
+}
+
+void OtaManager::heldRequestStep() {
+  if (!_held) return;
+  if (trainAware() && (uint32_t)(_now_ms - _held_since) < OTA_TRAIN_MAX_PKTS * trainSlotMs()) {
+    if (trainBusy()) return;
+    uint32_t from = _held_since;                     // the spread counts from the end of the train
+    if (_train_on && (int32_t)(_train_until - from) > 0) from = _train_until;
+    if ((uint32_t)(_now_ms - from) < _held_spread) return;
+  }
+  _held = false;
+  _last_prog_ms = _now_ms;                           // the reply is due from now on (backoff unchanged)
+  requestMissing();
+}
+
+void OtaManager::proofHoldStep() {
+  if (!_proof_hold || (int32_t)(_now_ms - _proof_hold_at) < 0) return;
+  if (trainBusy() && (uint32_t)(_now_ms - _proof_hold_at) < OTA_TRAIN_MAX_PKTS * trainSlotMs()) return;
+  sendOwnProofReq();
+}
+
 void OtaManager::fetchRetryStep() {
+  if (_held) return;                                   // a request is already waiting for the channel
   if ((int32_t)(_now_ms - _req_hold_at) < 0) return;   // swarm: initial random hold (de-sync N fetchers)
   if (_first_req_pending) {                              // hold elapsed: fire the first REQ
-    _first_req_pending = false; noteProgress(); requestMissing();
+    _first_req_pending = false; noteProgress(); submitRequest();
     return;
   }
   // retry only after the expected reply time passed with NO progress (no new fragment / block / proof);
   // a proof is one packet, a block up to its fragment count
   uint32_t expect = _awaiting_proof ? 1 : (_fbs + OTA_FRAG_DATA - 1) / OTA_FRAG_DATA;
-  if (retryDue(expect)) { noteRetry(); requestMissing(); }
+  if (retryDue(expect)) { noteRetry(); submitRequest(); }
 }
 
 void OtaManager::sendOwnProofReq() {
@@ -1290,6 +1383,8 @@ void OtaManager::requestMissing() {
   if (want == 0) want = need;                       // safety: never send an empty request
   ReqMsg rq; memcpy(rq.manifest_id, _fid, 4);
   rq.block_idx = (uint16_t)start; rq.want_mask = want;
+  _asked_block = start;
+  rememberTrainReq(_fid, start, want);
   uint8_t b[16];
   OTA_DBG("OTA: REQ block=%u want=%04x (have=%u/%u mask=%04x)\n",
           (unsigned)start, (unsigned)want, (unsigned)_have, (unsigned)_fbc, (unsigned)_reasm_mask);
@@ -1348,7 +1443,10 @@ void OtaManager::noteOverheardReq(const uint8_t* m, uint16_t n) {
   // block — its broadcast answer fills our holes too, so hold our own retry for another reply time.
   if (rq.block_idx == _reasm_block && !_awaiting_proof) {
     uint16_t holes = (uint16_t)(_reasm_need & ~_reasm_mask);
-    if (holes && (holes & ~rq.want_mask) == 0) _last_prog_ms = _now_ms;   // (backoff unchanged)
+    if (holes && (holes & ~rq.want_mask) == 0) {
+      _last_prog_ms = _now_ms;                       // (backoff unchanged)
+      _held = false;                                 // ... also a retry that was waiting for the channel
+    }
   }
 }
 
@@ -1404,7 +1502,8 @@ void OtaManager::loop() {
     return;
   }
   if (_fstate != FETCHING) return;
-  if (_proof_hold && (int32_t)(_now_ms - _proof_hold_at) >= 0) sendOwnProofReq();
+  proofHoldStep();
+  heldRequestStep();
   fetchRetryStep();
   _loop_last_have = _have;
   _loop_last_mask = _reasm_mask;
@@ -1413,6 +1512,12 @@ void OtaManager::loop() {
 // ---------------- dispatch ----------------
 
 void OtaManager::on_message(const uint8_t* msg, uint16_t len) {
+  switch (ota_msg_type(msg, len)) {                  // who has the channel, before anything below sends
+    case OTA_REQ:          noteTrainReq(msg, len); break;
+    case OTA_DATA:         noteTrainData(msg, len); break;
+    case OTA_PROOF:        noteTrainProof(msg, len); break;
+    default: break;
+  }
   switch (ota_msg_type(msg, len)) {
     case OTA_ADV:          handleAdv(msg, len); break;
     case OTA_QUERY:        handleQuery(msg, len); break;

@@ -48,8 +48,9 @@ bool ota_apply_detools_mota(const uint8_t* buf, uint32_t len,
 // only if all pass, marks the staged manifest APPROVED in flash. It does NOT reboot — so the caller can
 // first send the result back to the operator — the actual handoff is ota_reboot_to_apply() below.
 // Returns true (msg = "verified...") when approved, false (msg = the first failing gate) otherwise.
+// allow_older_bl: accept a bootloader image (codec 5) with a lower version than the running bootloader.
 bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len,
-                          const SignerAllowlist& allow, ApplyState& st, char* msg);
+                          const SignerAllowlist& allow, ApplyState& st, char* msg, bool allow_older_bl = false);
 
 // Commit the (already approved/armed) update and reboot into it — does NOT return. Call this only after
 // a successful ota_apply_* AND after the confirmation reply has been delivered, so the operator knows

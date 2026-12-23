@@ -21,6 +21,17 @@ namespace ota {
 
 enum FitVerdict : uint8_t { FIT_OK = 0, FIT_WRONG_BASE, FIT_SAME_IMAGE, FIT_OLDER, FIT_SAME_VERSION_FULL };
 
+// One or two words for `ota ls` ("[skipped: older]").
+inline const char* ota_fit_short(uint8_t v) {
+  switch (v) {
+    case FIT_WRONG_BASE:        return "other base";
+    case FIT_SAME_IMAGE:        return "same fw";
+    case FIT_OLDER:             return "older";
+    case FIT_SAME_VERSION_FULL: return "same version";
+    default:                    return "no fit";
+  }
+}
+
 // self_root4: first 4 bytes of our own image's merkle root (its manifest id), or nullptr if not known yet.
 inline FitVerdict ota_fit_verdict(const MotaManifest& m, const SelfFwInfo& self, const uint8_t* self_root4) {
   if (!self.valid) return FIT_OK;                                    // unknown self: no basis to refuse

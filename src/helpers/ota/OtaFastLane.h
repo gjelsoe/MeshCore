@@ -37,6 +37,10 @@ namespace ota {
 #define FL_ACK_TRIES         2        // seeder: ACK sent this many times before it switches (a lost ACK left the
 #define FL_ACK_EVERY_MS      600      // ... fetcher on the main channel: seen on hardware), this far apart
 #define FL_PING_EVERY_MS     2000
+// Fetcher: the first PING goes out this long after its own switch. It switches on the first ACK it hears; the
+// seeder still sends the remaining ACKs (FL_ACK_EVERY_MS apart) before it follows, so a PING sent at once was
+// always lost (seen on hardware) and the next one only came FL_PING_EVERY_MS later. Extra 200 ms: its retune.
+#define FL_FIRST_PING_MS     ((FL_ACK_TRIES - 1) * FL_ACK_EVERY_MS + 200)
 #define FL_RENDEZVOUS_MS     15000    // fetcher: no PONG within this -> back
 #define FL_SEEDER_WAIT_MS    20000    // seeder: no PING within this -> back
 #define FL_IDLE_MS           30000    // no progress (fetcher) / no OTA traffic (seeder) -> back
@@ -132,7 +136,7 @@ private:
   uint8_t _tried[4] = {0, 0, 0, 0};    // fetcher: mid of the transfer the attempts below belong to
   bool    _tried_set = false;
   uint8_t _attempts = 0;               // fetcher: fastlane attempts for _tried
-  bool    _no_retry = false;           // last attempt ended for good (settings differ, done, radio refused, ...)
+  bool    _no_retry = false;           // last attempt ended for good (done, radio refused, stopped)
   uint32_t _retry_at = 0;              // fetcher: not before this (back on the main channel for a while)
   uint32_t _t0 = 0;                    // state entry
   uint32_t _lane_since = 0;            // switched at
@@ -149,9 +153,13 @@ private:
   uint32_t _sw_since = 0;
   bool     _restore = false;           // the switch back was refused: loop() retries it
   uint16_t _worst = 0xFFFF;            // fetcher: best negative offer seen (for the result text)
-  bool     _offer_pending = false;     // seeder: an offer queued for its jitter
+  bool     _offer_pending = false;     // seeder: an ok offer queued for its jitter
   uint32_t _offer_at = 0;
   FlMsg    _offer;
+  bool     _refuse_pending = false;    // a refusal (no fastlane / differs / busy) queued for its jitter; separate,
+  uint32_t _refuse_at = 0;             // so "busy" to a third node never replaces the offer to our own peer
+  FlMsg    _refuse;
+  void send_queued(uint32_t now, bool& pending, uint32_t at, const FlMsg& f);
   const char* _result = "";
 
   enum LogEv : uint8_t { LOG_TX, LOG_RX, LOG_LANE, LOG_LANE_BUSY, LOG_LANE_REFUSED, LOG_BACK, LOG_STUCK, LOG_BLOCKS };

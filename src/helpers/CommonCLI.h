@@ -106,6 +106,7 @@ public:
   uint32_t ota_fl_bw = 0;
   uint8_t ota_fl_sf = 0;
   uint8_t ota_fl_cr = 0;
+  uint8_t ota_fl_air = 100;          // `ota config fastlane airtime`: % of the duty budget on the lane; 100 = no limit
   uint8_t ota_airtime = 10;          // `ota config airtime`: % of the duty budget OTA may use; 0 = off
   char ota_region[31] = {};           // `ota config region`: flood scope of OTA packets sent ('' = unscoped)
 
@@ -310,6 +311,7 @@ private:
       def("flb", _parent->ota_fl_bw);
       def("fls", _parent->ota_fl_sf);
       def("flc", _parent->ota_fl_cr);
+      def("fla", _parent->ota_fl_air);
       def("keys", _parent->ota_signer_count);
       // one entry per key: a 32-byte key is 64 hex chars, the 4-key array (256) would overflow the
       // serializer's CONFIG_MAX_TOKEN_LEN (128) and fail to load

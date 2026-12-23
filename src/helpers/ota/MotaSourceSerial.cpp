@@ -71,6 +71,12 @@ bool SerialMotaSource::txnRaw(uint8_t op, const uint8_t* args, uint8_t arglen,
   return ok;
 }
 
+void SerialMotaSource::keepalive() {
+  if (dead()) return;
+  const uint32_t last = _fails ? _last_probe_ms : _last_ok_ms;   // last unanswered / last answered transaction
+  if ((uint32_t)(millis() - last) >= (_fails ? MOTA_SEEDER_RETRY_MS : MOTA_SEEDER_IDLE_MS)) count();
+}
+
 uint8_t SerialMotaSource::count() {
   uint8_t n = 0;
   if (!txn(MS_OP_COUNT, nullptr, 0, &n, 1)) return 0;

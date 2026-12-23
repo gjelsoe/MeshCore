@@ -211,6 +211,7 @@ static bool tail_read(void* ctx, uint32_t off, uint8_t* buf, uint32_t len) {
   return esp_partition_read((const esp_partition_t*)ctx, off, buf, len) == ESP_OK;
 }
 bool ota_open_tail(OtaContext& c) {
+  if (c.prev_off) { c.tail_why = "off"; return false; }            // `ota prev off` before it was opened
   const esp_partition_t* p = esp_ota_get_running_partition();
   SelfFwInfo fi;
   if (!p || !ota_self_firmware(fi) || !fi.valid) { c.tail_why = "no EndF"; return false; }
@@ -239,6 +240,7 @@ static void tail_close(void* ctx) {
 }
 
 bool ota_open_tail(OtaContext& c) {
+  if (c.prev_off) { c.tail_why = "off"; return false; }            // `ota prev off` before it was opened
   SelfFwInfo fi;
   if (!ota_self_firmware(fi) || !fi.valid) { c.tail_why = "no EndF"; return false; }
   // a download in progress (or one waiting for `ota install`) owns the staging area

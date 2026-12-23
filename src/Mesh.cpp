@@ -44,9 +44,7 @@ uint8_t Mesh::getOtaHopLimit() const { return ota::ota_ctx().manager.max_hops();
 // the manager defers serving, exactly as with a long queue, and the fetcher simply retries later.
 uint16_t Mesh::otaBacklogAdapter(void* ctx) {
   Mesh* m = (Mesh*)ctx;
-  ota::OtaAirtime& a = ota::ota_ctx().air;
-  if (a.limited() && !ota::ota_ctx().fastlane.on_lane()
-      && !a.allow(m->_ms->getMillis(), m->otaPacketMs()))
+  if (ota::ota_ctx().ota_air_blocked(m->_ms->getMillis(), m->otaPacketMs()))
     return OTA_SERVE_MAX_BACKLOG;
   return (uint16_t)m->_mgr->getOutboundTotal();
 }
@@ -69,8 +67,11 @@ bool Mesh::otaFlRadioAdapter(void* ctx, const ota::FastLanePreset* p) {
 // budget. Over budget -> false: the packet is not sent (OTA is best-effort; requests are retried).
 bool Mesh::otaAirtimeTake(const Packet* pkt) {
   ota::OtaAirtime& a = ota::ota_ctx().air;
-  if (ota::ota_ctx().fastlane.on_lane()) {   // own side channel: the OTA share is for the main channel
-    a.spend(otaAirtimeFor(pkt));
+  if (ota::ota_ctx().fastlane.on_lane()) {   // own side channel: the OTA share is for the main channel ...
+    const uint32_t cost = otaAirtimeFor(pkt);
+    // ... the lane has its own (`ota config fastlane airtime`, default no limit)
+    if (ota::ota_ctx().lane_limited() && !ota::ota_ctx().lane_air.take(_ms->getMillis(), cost)) return false;
+    a.spend(cost);
     return true;
   }
   return a.take(_ms->getMillis(), otaAirtimeFor(pkt));
@@ -126,6 +127,7 @@ void Mesh::begin() {
   ota::ota_ctx().manager.set_node_pub(self_id.pub_key);       // OTA_NUDGE addresses us by pubkey prefix
   ota::ota_ctx().manager.set_backlog_fn(Mesh::otaBacklogAdapter, this);   // OTA serve backpressure
   ota::ota_ctx().air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
+  ota::ota_ctx().lane_air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
   ota::ota_ctx().fastlane.begin(Mesh::otaFlSendAdapter, Mesh::otaFlRadioAdapter, this, self_id.pub_key);
   ota::ota_ctx().fastlane.supported = otaFastLaneSupported();
   _next_ota_announce = futureMillis(OTA_ANNOUNCE_BOOT_MS);    // advertise our own fw shortly after boot
@@ -151,6 +153,8 @@ void Mesh::loop() {
     // inside packet reception (its stack is too deep for the SHA-256/Ed25519 verification on nRF52).
     if (oc.install_requested) {
       oc.install_requested = false;
+      const bool force = oc.install_force;
+      oc.install_force = false;
       if (!oc.apply_pending && oc.manager.fetchState() == ota::OtaManager::COMPLETE && !oc.manager.hosting()) {
         char msg[100];
 #if defined(OTA_TRACE) && defined(NRF52_PLATFORM)
@@ -158,7 +162,7 @@ void Mesh::loop() {
                               (unsigned)uxTaskGetStackHighWaterMark(nullptr));
         OTA_MARK(tb);
 #endif
-        oc.apply_fetched(msg, true);   // sets apply_pending on success, else last_refusal (shown by `ota status`)
+        oc.apply_fetched(msg, true, force);   // sets apply_pending on success, else last_refusal (shown by `ota status`)
 #if defined(OTA_TRACE) && defined(NRF52_PLATFORM)
         snprintf(tb, sizeof tb, "install: stack free min=%u words (after)",
                  (unsigned)uxTaskGetStackHighWaterMark(nullptr));
@@ -199,9 +203,9 @@ void Mesh::loop() {
     // Retry pacing follows the real radio: airtime of a full packet, stretched by the duty-cycle budget
     // (a packet waits budget_factor x its airtime before the next TX), so slow presets retry slower.
     ota::ota_ctx().air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
+    ota::ota_ctx().lane_air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
     ota::ota_ctx().manager.set_tx_paused(ota::ota_ctx().fastlane.holding_fetch()
-        || (ota::ota_ctx().air.limited() && !ota::ota_ctx().fastlane.on_lane()
-            && !ota::ota_ctx().air.allow(_ms->getMillis(), otaPacketMs())));
+        || ota::ota_ctx().ota_air_blocked(_ms->getMillis(), otaPacketMs()));
     ota::ota_ctx().manager.set_airtime_ms(
         (uint32_t)(otaPacketMs() * (1.0f + getAirtimeBudgetFactor())));
     ota::ota_ctx().manager.set_clock(_ms->getMillis());   // for discovery jitter/ages + the pending-query timer

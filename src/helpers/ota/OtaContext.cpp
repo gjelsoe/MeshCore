@@ -85,7 +85,9 @@ bool OtaContext::ota_fit_check(void* ctx, const uint8_t* mf, uint16_t mfl) {
     if (e && e->is_self) self_root = e->mid;
   }
   char have[9]; mesh::Utils::toHex(have, fi.body_hash, 4);
-  switch (ota_fit_verdict(m, fi, self_root)) {
+  const FitVerdict verdict = ota_fit_verdict(m, fi, self_root);
+  c->manager.note_fit_reason(verdict);                             // `ota ls`: [skipped: ...]
+  switch (verdict) {
     case FIT_OK: return true;
     case FIT_WRONG_BASE: {
       char want[9]; mesh::Utils::toHex(want, m.base_hash, 4);

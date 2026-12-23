@@ -140,6 +140,18 @@ TEST(OtaBlImage, Refusals) {
     EXPECT_EQ(ota_bl_image_check(p.m, run, nullptr), BLI_NOT_OTA); }
 }
 
+TEST(OtaBlImage, OlderBootloaderOnlyWhenForced) {
+  auto running = region("heltec_t096", 0x0611, 0x34, 0x07, 0x000903);
+  OtaBlCaps run = ota_bl_caps_parse(running.data(), (uint32_t)running.size());
+  Pkg older(region("heltec_t096", 0x0611, 0x34, 0x07, 0x000902));
+  EXPECT_EQ(ota_bl_image_check(older.m, run, running.data()), BLI_OLDER);
+  EXPECT_EQ(ota_bl_image_check(older.m, run, running.data(), nullptr, true), BLI_OK);
+  Pkg other(region("heltec_t114", 0x0611, 0x34, 0x07, 0x000902));      // force skips nothing else
+  EXPECT_EQ(ota_bl_image_check(other.m, run, running.data(), nullptr, true), BLI_OTHER_BOARD);
+  Pkg unknown(region("heltec_t096", 0x0611, 0x34, 0x07, 0));           // no version in the marker: cannot tell
+  EXPECT_EQ(ota_bl_image_check(unknown.m, run, running.data()), BLI_OK);
+}
+
 TEST(OtaBlImage, RunningBootloaderMustInstallImages) {
   Pkg p(region("heltec_t096", 0x0611, 0x34, 0x07, 0x000903));
   auto old = region("heltec_t096", 0x0611, 0x14, 0x03);   // codec 4 bootloader: no codec 5, no board name

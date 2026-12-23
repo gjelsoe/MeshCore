@@ -25,6 +25,16 @@
 #define MOTA_SEEDER_PROBE_MS 15000UL
 #endif
 
+// An idle folder is checked too: without peers asking, a closed page or a pulled USB plug was never noticed and
+// the folder stayed attached. After MOTA_SEEDER_IDLE_MS without a transaction keepalive() asks for the COUNT;
+// unanswered, it asks again every MOTA_SEEDER_RETRY_MS until the source is dead() (about 45 s in all).
+#ifndef MOTA_SEEDER_IDLE_MS
+#define MOTA_SEEDER_IDLE_MS 30000UL
+#endif
+#ifndef MOTA_SEEDER_RETRY_MS
+#define MOTA_SEEDER_RETRY_MS 2000UL
+#endif
+
 namespace mesh {
 namespace ota {
 
@@ -36,6 +46,8 @@ public:
     return _fails >= MOTA_SEEDER_DEAD_FAILS && (uint32_t)(millis() - _last_ok_ms) >= MOTA_SEEDER_DEAD_MS;
   }
   void revive() { _fails = 0; _last_ok_ms = millis(); _last_probe_ms = millis(); }   // on (re)attach
+
+  void keepalive();               // call every few seconds while attached
 
   uint8_t count() override;
   bool    describe(uint8_t idx, MotaDesc& out) override;

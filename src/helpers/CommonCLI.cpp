@@ -72,6 +72,7 @@ void CommonCLI::syncOtaConfigFromPrefs() {
   _prefs->ota_push = constrain(_prefs->ota_push, 0, 1);
   _prefs->ota_serve = constrain(_prefs->ota_serve, 0, 1);
   if (_prefs->ota_airtime > 100) _prefs->ota_airtime = 10;
+  if (_prefs->ota_fl_air == 0 || _prefs->ota_fl_air > 100) _prefs->ota_fl_air = 100;
   if (_prefs->ota_signer_count > 4) _prefs->ota_signer_count = 0;     // corrupt count -> drop keys
 
   mesh::ota::OtaContext& c = mesh::ota::ota_ctx();
@@ -85,6 +86,7 @@ void CommonCLI::syncOtaConfigFromPrefs() {
   c.manager.set_serve_full(_prefs->ota_serve == 0);
   _prefs->ota_region[sizeof(_prefs->ota_region) - 1] = 0;
   c.air.pct = _prefs->ota_airtime; c.air.reset();
+  c.lane_air.pct = _prefs->ota_fl_air; c.lane_air.reset();
   c.fastlane.preset.freq_khz = _prefs->ota_fl_khz; c.fastlane.preset.bw_hz = _prefs->ota_fl_bw;
   c.fastlane.preset.sf = _prefs->ota_fl_sf;        c.fastlane.preset.cr = _prefs->ota_fl_cr;
   if (c.fastlane.preset.active() && !c.fastlane.preset.valid()) c.fastlane.preset = mesh::ota::FastLanePreset();   // corrupt -> off
@@ -166,6 +168,7 @@ void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy 
     memset(_prefs->ota_region, 0, sizeof(_prefs->ota_region));        // binary prefs never had a region
     _prefs->ota_airtime = 10;
     _prefs->ota_fl_khz = 0; _prefs->ota_fl_bw = 0; _prefs->ota_fl_sf = 0; _prefs->ota_fl_cr = 0;
+    _prefs->ota_fl_air = 100;
     file.read((uint8_t *)&_prefs->ota_autofetch, sizeof(_prefs->ota_autofetch));                   // 295
     file.read((uint8_t *)&_prefs->ota_autoinstall, sizeof(_prefs->ota_autoinstall));               // 296
     file.read((uint8_t *)&_prefs->ota_signer_count, sizeof(_prefs->ota_signer_count));             // 297
@@ -404,6 +407,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
         _prefs->ota_serve = c.manager.serve_full() ? 0 : 1;
         StrHelper::strncpy(_prefs->ota_region, c.region.name, sizeof(_prefs->ota_region));
         _prefs->ota_airtime = c.air.pct;
+        _prefs->ota_fl_air = c.lane_air.pct;
         _prefs->ota_fl_khz = c.fastlane.preset.freq_khz; _prefs->ota_fl_bw = c.fastlane.preset.bw_hz;
         _prefs->ota_fl_sf = c.fastlane.preset.sf;        _prefs->ota_fl_cr = c.fastlane.preset.cr;
         _prefs->ota_signer_count = c.allow.count();

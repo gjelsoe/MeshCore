@@ -101,6 +101,16 @@ typedef bool (*ServeReadFn)(void* ctx, uint32_t off, uint8_t* buf, uint32_t len)
 #ifndef OTA_SERVE_SUPPRESS_MS
 #define OTA_SERVE_SUPPRESS_MS 1500  // don't re-serve a block whose DATA we just overheard another holder send
 #endif                              // (so multiple sources of the same mota don't duplicate-broadcast it)
+// Fragment-train wait (main channel): a block goes out as up to 6 DATA fragments plus its proof, back to back,
+// and listen-before-talk does not see the short gaps between them. A fetcher that hears someone else's train
+// therefore holds its own next request until the train should be over (fragments left x packet airtime), plus a
+// random spread so that several waiting fetchers do not all start at that same moment.
+#ifndef OTA_TRAIN_GAP_MS
+#define OTA_TRAIN_GAP_MS 50         // slack per packet of a train (the holder's turnaround between packets)
+#endif
+#ifndef OTA_TRAIN_MAX_PKTS
+#define OTA_TRAIN_MAX_PKTS 16       // never hold a request longer than this many packets (two whole blocks), so a
+#endif                              // busy channel delays a fetcher but cannot starve it
 #ifndef OTA_FRAG_DATA
 #define OTA_FRAG_DATA 171           // data bytes per DATA fragment (<= MAX_PACKET_PAYLOAD - 9-byte header)
 #endif                              // 171 -> a 1 KB block is 6 fragments (was 160 -> 7): ~14% fewer packets
@@ -340,11 +350,14 @@ public:
   void set_trust_gate(ManifestGate fn, void* ctx) { _trust = fn; _trust_ctx = ctx; }
   // Automatic fetches (autofetch): "can this node use this image?" — checked on the manifest, before any block.
   // A refused mid is remembered (a few) so a neighbour that keeps advertising it does not trigger a refetch.
+  // The check may say why with note_fit_reason() (a FitVerdict, OtaFit.h) before it returns false.
   void set_fit_check(ManifestGate fn, void* ctx) { _fit = fn; _fit_ctx = ctx; }
+  void note_fit_reason(uint8_t why) { _fit_why = why; }
   // Does a delta's base match the running firmware? (OtaContext: EndF body hash.) Used for install-intent fetches.
   void set_base_check(ManifestGate fn, void* ctx) { _base_check = fn; _base_ctx = ctx; }
-  bool fit_refused(const uint8_t* mid) const {
-    for (uint8_t i = 0; i < 4; i++) if (_unfit_n > i && memcmp(_unfit[i], mid, 4) == 0) return true;
+  bool fit_refused(const uint8_t* mid, uint8_t* why = nullptr) const {
+    for (uint8_t i = 0; i < 4; i++)
+      if (_unfit_n > i && memcmp(_unfit[i], mid, 4) == 0) { if (why) *why = _unfit_why[i]; return true; }
     return false;
   }
   uint32_t nudges_seen() const { return _nudges_seen; }
@@ -426,7 +439,12 @@ public:
   // Auto-fetch policy (manual `ota pull` always works regardless): 0=off (discover only), 1=any
   // compatible own-target advert, 2=only signed adverts. Conservative default = off.
   static const uint8_t AUTOFETCH_OFF = 0, AUTOFETCH_ANY = 1, AUTOFETCH_SIGNED = 2;
-  void set_autofetch(uint8_t p) { _autofetch = p; reDiscover(); }
+  // Turning it on asks every known source for its catalog again (like `ota ls`): a fetch only starts when a
+  // catalog reply arrives, so updates already listed would otherwise wait for the next changed beacon.
+  void set_autofetch(uint8_t p) {
+    _autofetch = p; reDiscover();
+    if (p != AUTOFETCH_OFF) { for (uint8_t i = 0; i < _n_src; i++) _sources[i].qtries = 0; queryAll(); }
+  }
   uint8_t autofetch() const { return _autofetch; }
 
   // Resume checkpoint cadence (runtime-tunable, persisted in NodePrefs): persist progress every N
@@ -478,6 +496,9 @@ public:
   FetchState fetchState() const { return _fstate; }
   uint32_t blocksHave() const { return _have; }
   uint32_t blocksTotal() const { return _fbc; }
+  // Blocks of this fetch we got without requesting their data: heard while a peer fetched them (since the
+  // fetch began or was resumed). Shown as `shared:n` by `ota status`.
+  uint32_t blocksShared() const { return _shared; }
   const uint8_t* fetchManifestId() const { return _fid; }
 
   // --- discovery catalog (for `ota neighbors`): mOTAs heard around us via OTA_HAVE, deduped by mid ---
@@ -518,6 +539,7 @@ private:
   uint32_t rngNext() { _rng = _rng * 1664525u + 1013904223u; return _rng; }  // per-node LCG (block pick/jitter)
   void seedBlockRng() { _rng = (rd_u32le(_seeder_id) ^ rd_u32le(_fid)) | 1u; }   // distinct per node (id^mid)
   void clearReassembly();                                 // forget the in-flight block (reset to NO_BLOCK)
+  void proofHoldStep();                                   // sendOwnProofReq() once its hold (and a train) is over
   void sendOwnProofReq();                                 // REQ_PROOF for our completed block (unless a peer asked)
   void armFirstReqHold();                                 // de-sync the first REQ across swarm peers (jitter)
   uint32_t pickMissingBlock();                            // choose the next block to request (swarm-aware)
@@ -597,6 +619,30 @@ private:
   uint32_t   _retry_cap = 0;
   uint32_t   _air_ms = 0;                      // est. airtime of one full packet (0 = unknown)
   uint32_t   _pkt_ms = 0;                      // same without the duty-cycle stretch (0 = unknown)
+  // fragment-train wait (see OTA_TRAIN_GAP_MS); off on the fastlane and while the airtime is unknown
+  bool       trainAware() const { return !_solo && _pkt_ms != 0; }
+  uint32_t   trainSlotMs() const { return _pkt_ms + OTA_TRAIN_GAP_MS; }
+  bool       trainBusy() const { return trainAware() && _train_on && (int32_t)(_train_until - _now_ms) > 0; }
+  void       expectTrain(const uint8_t* mid, uint32_t blk, uint32_t pkts);   // channel taken for `pkts` more packets
+  void       noteTrainReq(const uint8_t* m, uint16_t n);    // a REQ heard: remember its want mask
+  void       noteTrainData(const uint8_t* m, uint16_t n);   // a DATA fragment heard: how many follow it?
+  void       noteTrainProof(const uint8_t* m, uint16_t n);  // a proof ends its block's train
+  void       submitRequest();                  // requestMissing() now, or once the current train is over
+  void       heldRequestStep();                // send a held request when its time has come
+  struct TrainReq { uint8_t mid[4]; uint32_t blk; uint16_t mask; };
+  TrainReq   _treq[4] = {{{0}, NO_BLOCK, 0}, {{0}, NO_BLOCK, 0}, {{0}, NO_BLOCK, 0}, {{0}, NO_BLOCK, 0}};
+  uint8_t    _treq_i = 0;
+  void       rememberTrainReq(const uint8_t* mid, uint32_t blk, uint16_t mask);
+  bool       _train_on = false;                // _train_until / _train_mid / _train_blk valid
+  uint32_t   _train_until = 0;
+  uint8_t    _train_mid[4] = {0};
+  uint32_t   _train_blk = NO_BLOCK;
+  bool       _peer_active = false;             // another fetcher's REQ was heard at _peer_active_at
+  uint32_t   _peer_active_at = 0;
+  bool       _held = false;                    // a request waits for the train to end
+  uint32_t   _held_since = 0, _held_spread = 0;
+  uint32_t   _shared = 0;                      // blocksShared()
+  uint32_t   _asked_block = NO_BLOCK;          // last block whose DATA we requested
   uint32_t   trainMs(uint32_t pkts) const;     // time a train of pkts packets takes on the air (solo windows)
   void       fetchRetryStep();                 // FETCHING: first REQ after its hold, else retry when due
   uint32_t   _last_prog_ms = 0;                // last progress (or request sent) in the current fetch phase
@@ -682,6 +728,9 @@ private:
   ManifestGate _fit = nullptr;
   void*      _fit_ctx = nullptr;
   uint8_t    _unfit[4][4] = {};                 // mids refused by the fit check (ring)
+  uint8_t    _unfit_why[4] = {0};               // ... and why (FitVerdict; 0 = not told)
+  uint8_t    _fit_why = 0;
+  bool       fitOk(const uint8_t* mf, uint16_t mfl) { _fit_why = 0; return _fit(_fit_ctx, mf, mfl); }
   uint8_t    _unfit_n = 0, _unfit_i = 0;
   uint32_t   _nudges_seen = 0;                 // nudges addressed to us (diagnostic)
   uint8_t    _desired_mid[4] = {0,0,0,0};      // pull a specific manifest_id (see want_mid)
