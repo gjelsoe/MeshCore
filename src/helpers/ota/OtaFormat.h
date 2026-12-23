@@ -30,6 +30,7 @@ static const uint8_t  HASH_ALGO_SHA256 = 0x12;   // multihash code
 // parser is plain offset reads (docs/ota_protocol.md §4). base_hash/signer_pubkey/signature are always
 // present (zero-filled when not applicable); only leaves[] (after `approval`) is variable.
 static const uint32_t MOTA_OFF_FLAGS        = 1;    // 1
+static const uint32_t MOTA_OFF_TARGET       = 3;    // 4  target_id
 static const uint32_t MOTA_OFF_IMAGE_SIZE   = 11;   // 4
 static const uint32_t MOTA_OFF_PAYLOAD_SIZE = 15;   // 4
 static const uint32_t MOTA_OFF_BSL          = 19;   // 1  block_size_log2

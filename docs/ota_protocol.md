@@ -415,6 +415,11 @@ two beacons of one node 10 to 45 s apart (the boot burst; a periodic beacon is n
 beacon after a random 0.5 to 8.5 s, at most once a minute. It does not answer a node that offers the same set, and
 drops the answer when another node with the same set beacons first.
 
+A node that boots in the middle of someone else's transfer may hear none of this: beacons collide with the transfer.
+But every `OTA_DATA` names its mota. An idle node with autofetch on that hears a block of a mota it does not know waits
+a random 0.5 to 8.5 s, then until the fragment train is over, and asks for that manifest. It joins in if the mota is for
+its target, is signed (`autofetch signed`) and fits; otherwise it leaves that mota alone from then on.
+
 ```
 proto_ver       uint8 — OTA_PROTO_VER; a node ignores beacons of another version (never fetches from it)
 seeder_id[4]    advertiser node id = pubkey[0:4]; the QUERY address + distinct-source id

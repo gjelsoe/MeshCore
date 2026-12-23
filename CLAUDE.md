@@ -153,6 +153,10 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
 - Such a node could also miss the update because holders beacon once a day. Holders now answer the boot burst of another node (`noteBeacon()`, §8.1), and a node
   that starts to offer its prev-delta sends a burst instead of one beacon. A confirmed trial clears an earlier
   rollback mark of the same update (`accept_mid()`; a rolled back update is never autofetched, by design).
+- A node switched on in the middle of another node's transfer (simulated): in about half the runs it never heard of the
+  update. It now joins a transfer it hears (`noteHeardMota()`, §8.1): `OTA_DATA` names the mota, the manifest decides.
+  GET_MANIFEST retries wait for the end of a fragment train.
+- B takes over from A for C (A switched off mid-transfer): verified on hardware by the maintainer, 2026-12-23.
 - Autofetch: switching it on asks all known sources again; `ota ls` shows `[skipped: <why>]`.
 - Fastlane: first PING after 0.8 s (the seeder follows 600 ms after the fetcher); `BACK?`; one neighbour's refusal
   neither stops the REQ repeats nor blocks the next attempts; a busy seeder answers "busy" (it was silent);

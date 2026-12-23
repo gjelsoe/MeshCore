@@ -3029,6 +3029,41 @@ TEST(OtaBoot, AForgottenFailureIsFetchedAgain) {
   EXPECT_EQ(r.n.fetchState(), OtaManager::COMPLETE);
 }
 
+// A node switched on in the middle of someone else's transfer, that never hears an advert (they collide with the
+// transfer): it hears the blocks, asks for their manifest and joins in.
+struct JoinRig {
+  OtaManager s, n; SendTo to_n{&n}, to_s{&s}; OtaStoreRam<4096> st; uint32_t t = 100000; int asked = 0;
+  JoinRig(uint32_t target, uint8_t policy) {
+    g_q.clear(); uint8_t is[4] = {1, 2, 3, 4}, in[4] = {5, 6, 7, 8};
+    s.begin(0, sim_send, &to_n); s.set_seeder_id(is); EXPECT_TRUE(s.serve(SIM_MOTA_1K, SIM_MOTA_1K_LEN));
+    n.begin(target, sim_send, &to_s); n.set_seeder_id(in); n.set_fetch_store(&st); n.set_autofetch(policy);
+    s.set_airtime_ms(1000); s.set_packet_ms(1000); n.set_airtime_ms(1000); n.set_packet_ms(1000); g_q.clear();
+  }
+  ~JoinRig() { g_q.clear(); }
+  void run(uint32_t ms) { for (uint32_t e = t + ms; t < e; t += 100) {
+    s.set_clock(t); n.set_clock(t); s.poll(t); n.poll(t); if (t % 3000 == 0) { s.loop(); n.loop(); }
+    while (!g_q.empty()) { SimMsg m = std::move(g_q.front()); g_q.erase(g_q.begin()); asked += m.bytes[0] == OTA_GET_MANIFEST;
+                           m.dest->on_message(m.bytes.data(), (uint16_t)m.bytes.size()); } } }
+  void peer_block(uint16_t blk) { MotaManifest m; mota_parse(SIM_MOTA_1K, SIM_MOTA_1K_LEN, m);
+    ReqMsg q; memcpy(q.manifest_id, m.merkle_root, 4); q.block_idx = blk; q.want_mask = 0x3F;
+    uint8_t b[16]; s.on_message(b, encode_req(b, sizeof b, q)); }       // (the peer's own request is not heard)
+};
+
+TEST(OtaBoot, JoinsATransferItHears) {
+  JoinRig r(SIM_TARGET_ID, OtaManager::AUTOFETCH_ANY);
+  r.run(3000); r.peer_block(1); r.run(120000);
+  EXPECT_EQ(r.n.fetchState(), OtaManager::COMPLETE);
+}
+
+TEST(OtaBoot, LeavesATransferForOthersAlone) {
+  JoinRig other(SIM_TARGET_ID + 1, OtaManager::AUTOFETCH_ANY), off(SIM_TARGET_ID, OtaManager::AUTOFETCH_OFF);
+  for (int k = 0; k < 6; k++) { other.run(20000); other.peer_block((uint16_t)(k % 3)); }
+  other.run(1300000); other.peer_block(1); other.run(60000);
+  EXPECT_EQ(other.n.fetchState(), OtaManager::IDLE); EXPECT_EQ(other.asked, 1) << "one look at its manifest, once";
+  off.run(3000); off.peer_block(1); off.run(60000);
+  EXPECT_EQ(off.asked, 0);
+}
+
 TEST(OtaBoot, PeriodicBeaconsAreNotAnswered) {
   BootRig r(true);
   r.run(3600000, 60000, 50);

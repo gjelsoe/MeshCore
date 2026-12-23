@@ -102,6 +102,10 @@ typedef bool (*ServeReadFn)(void* ctx, uint32_t off, uint8_t* buf, uint32_t len)
 #define OTA_WELCOME_SPREAD_MS 8000  // random wait before the answer; cancelled if a node with the same set beacons
 #define OTA_WELCOME_EVERY_MS 60000  // at most one such answer per minute
 #endif
+#ifndef OTA_HEARD_SPREAD_MS
+#define OTA_HEARD_SPREAD_MS 8000    // a transfer of an unknown mota is heard: random wait before its manifest is asked for
+#define OTA_HEARD_EVERY_MS 600000   // the same mota is not looked at again within this time
+#endif
 #ifndef OTA_REQ_SPREAD_MS
 #define OTA_REQ_SPREAD_MS 3000      // initial random hold before a fetch's first REQ (de-sync N fetchers)
 #endif
@@ -841,6 +845,17 @@ private:
   uint8_t  _bcn_i = 0;
   bool     _welcome = false, _welcomed = false;
   uint32_t _welcome_at = 0, _welcomed_at = 0;
+  // A transfer heard on the air whose mota we never saw advertised (we booted in the middle of it): every OTA_DATA
+  // names its mota, so autofetch looks at that manifest and joins in if it fits.
+  void     noteHeardMota(const uint8_t* mid);
+  void     heardMotaStep();
+  void     manifestRetryStep();
+  void     rememberUnfit(uint8_t why);      // the manifest just read: autofetch leaves this mota alone from now on
+  bool     autoFetching() const { return !_have_desired_mid && !_desired_target && !_os_active; }
+  bool     _heard = false;                  // _heard_mid waits for _heard_at
+  uint8_t  _heard_mid[4] = {0}, _heard_last[4] = {0};
+  uint32_t _heard_at = 0, _heard_last_at = 0;
+  bool     _heard_any = false;              // _heard_last valid: looked at not long ago
   void rediscover();                 // autofetch: a manifest never arrived -> query the sources again later
   Source     _sources[OTA_MAX_SOURCES];
   uint8_t    _n_src = 0;

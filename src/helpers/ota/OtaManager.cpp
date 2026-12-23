@@ -890,6 +890,10 @@ void OtaManager::startFetch(const uint8_t* mid, uint32_t target, bool validate) 
   noteProgress();                                // retry clock starts now
 }
 
+void OtaManager::rememberUnfit(uint8_t why) {
+  memcpy(_unfit[_unfit_i], _fid, 4); _unfit_why[_unfit_i] = why; _unfit_i = (uint8_t)((_unfit_i + 1) & 3); if (_unfit_n < 4) _unfit_n++;
+}
+
 void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
   ManifestMsg mm;
   if (!decode_manifest(m, n, mm) || !_fetch) return;
@@ -913,7 +917,7 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
   // The manifest must be the one we asked for: its merkle root's first 4 bytes ARE the manifest_id. Without
   // this check any node could answer GET_MANIFEST with a different (e.g. unsigned, forged) manifest.
   if (memcmp(mf + MOTA_OFF_ROOT, _fid, 4) != 0) { _mf_mask = 0; _mf_total = 0; _mf_len = 0; return; }
-  if (!codecOk(mf[MOTA_OFF_CODEC])) { endManifestPhase(IDLE); return; }   // codec we can't apply (lying/stale ADV) — abort
+  if (!codecOk(mf[MOTA_OFF_CODEC])) { if (autoFetching()) rememberUnfit(0xFF); endManifestPhase(IDLE); return; }   // codec we can't apply (lying/stale ADV) — abort
   // A nudged (trusted_only) one-shot: the manifest must be SIGNED by a key in our allowlist before we spend
   // any airtime on its blocks. A forged / untrusted nudge therefore costs one manifest, never a transfer.
   if (_os_active && _os_trusted && memcmp(_fid, _os_mid, 4) == 0) {
@@ -929,11 +933,17 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
     if (_os_active) clear_oneshot(); else want_mid(nullptr);
     endManifestPhase(FAILED); return;
   }
+  // An automatic fetch: the advert's rules again, on the manifest itself. A mota found by overhearing its transfer
+  // had no advert.
+  if (autoFetching() && _autofetch != AUTOFETCH_OFF && (rd_u32le(mf + MOTA_OFF_TARGET) != _target
+      || (_autofetch == AUTOFETCH_SIGNED && !(mf[MOTA_OFF_FLAGS] & MFLAG_SIGNED)))) {
+    rememberUnfit(0xFF); endManifestPhase(IDLE); return;
+  }
   // An automatic fetch (autofetch saw an advert; no operator chose this mid): refuse an image this node cannot
   // or should not use — a delta for other firmware, the image it already runs, an older version — before any
   // block, and remember it so the neighbour that keeps advertising it does not start the same fetch again.
   if (!_have_desired_mid && !_desired_target && !_os_active && _fit && !fitOk(mf, (uint16_t)mfl)) {
-    memcpy(_unfit[_unfit_i], _fid, 4); _unfit_why[_unfit_i] = _fit_why; _unfit_i = (uint8_t)((_unfit_i + 1) & 3); if (_unfit_n < 4) _unfit_n++;
+    rememberUnfit(_fit_why);
     OTA_DBG("OTA: auto-fetched mota does not fit this node -> skipped\n");
     endManifestPhase(IDLE); return;
   }
@@ -1300,6 +1310,10 @@ void OtaManager::commitWithProof(uint32_t idx, const uint8_t* proof, uint8_t n_p
 void OtaManager::poll(uint32_t now) {
   _now_ms = now;
   if (trainAware() && !_tx_paused) runPendingServes();   // the holders' turns are shorter than the loop() tick
+  if (trainAware() && !_tx_paused) {
+    heardMotaStep();
+    if (_fstate == WANT_MANIFEST) manifestRetryStep();   // the gap between two trains is shorter than the tick
+  }
   if (_fstate != FETCHING || _tx_paused) return;
   proofHoldStep();
   heldRequestStep();
@@ -1578,6 +1592,48 @@ void OtaManager::noteOverheardReq(const uint8_t* m, uint16_t n) {
   }
 }
 
+void OtaManager::manifestRetryStep() {
+  // Retry GET_MANIFEST ONLY when a tick passed with no new fragment — re-bursting every tick would congest
+  // the link and burn the retry cap while fragments are still arriving (mirrors FETCHING + WANT_LEAVES).
+  // Give up after a cap of stalled retries so an unreachable mid doesn't pin the single fetch slot forever.
+  const uint32_t due = retryTimeout(2) + _retry_jitter, waited = _now_ms - _last_prog_ms;   // signed manifest = 2 fragments
+  // someone else's fragment train is on the air: after it, not into it
+  if (trainBusy() && waited < due + OTA_TRAIN_MAX_PKTS * trainSlotMs()) return;
+  if (waited >= due) {
+    if (++_mf_retries > OTA_MANIFEST_MAX_RETRY) { endManifestPhase(FAILED); rediscover(); return; }
+    noteRetry();
+    // every node that heard the same HAVE asked on the same instant: do not retry in step
+    if (trainAware()) _retry_jitter = (rngNext() >> 8) % retrySpread();
+    GetManifestMsg gm; memcpy(gm.manifest_id, _fid, 4);
+    // request only the manifest fragments still missing; 0xFFFF ("send all") until we know frag_total
+    gm.want_mask = (_mf_total > 0) ? (uint16_t)(frag_full_mask(_mf_total) & ~_mf_mask) : 0xFFFF;
+    if (gm.want_mask == 0) gm.want_mask = 0xFFFF;    // safety: never send an empty request
+    uint8_t b[16];
+    emit(b, encode_get_manifest(b, sizeof(b), gm), false);
+  }
+}
+
+void OtaManager::noteHeardMota(const uint8_t* mid) {
+  if (_autofetch == AUTOFETCH_OFF || !autoFetching() || !_fetch || _heard || !trainAware()) return;
+  if (_fstate != IDLE && _fstate != FAILED) return;
+  if (_heard_any && memcmp(_heard_last, mid, 4) == 0 && (uint32_t)(_now_ms - _heard_last_at) < OTA_HEARD_EVERY_MS) return;
+  if (blocked(mid) || fit_refused(mid) || serveEntryIndex(mid) >= 0) return;
+  for (int i = 0; i < _n_cat; i++)                   // advertised to us: the usual rules have the details
+    if (memcmp(_catalog[i].mid, mid, 4) == 0
+        && !wantRow(mid, _catalog[i].target_id, _catalog[i].codec, _catalog[i].flags)) return;
+  memcpy(_heard_mid, mid, 4); _heard = true;
+  _heard_at = _now_ms + 500 + (srngNext() >> 8) % OTA_HEARD_SPREAD_MS;
+}
+
+void OtaManager::heardMotaStep() {
+  if (!_heard || (int32_t)(_now_ms - _heard_at) < 0) return;
+  if (trainBusy() && (uint32_t)(_now_ms - _heard_at) < OTA_TRAIN_MAX_PKTS * trainSlotMs()) return;
+  _heard = false;
+  if (_autofetch == AUTOFETCH_OFF || !autoFetching() || (_fstate != IDLE && _fstate != FAILED)) return;
+  memcpy(_heard_last, _heard_mid, 4); _heard_last_at = _now_ms; _heard_any = true;
+  startFetch(_heard_mid, _target);
+}
+
 void OtaManager::loop() {
   hostNudgeTick();
   runPendingServes();                        // deferred (non-origin) answers whose delay has elapsed
@@ -1598,21 +1654,8 @@ void OtaManager::loop() {
     return;
   }
   if (_fstate == WANT_MANIFEST) {
-    // Retry GET_MANIFEST ONLY when a tick passed with no new fragment — re-bursting every tick would congest
-    // the link and burn the retry cap while fragments are still arriving (mirrors FETCHING + WANT_LEAVES).
-    // Give up after a cap of stalled retries so an unreachable mid doesn't pin the single fetch slot forever.
-    if ((uint32_t)(_now_ms - _last_prog_ms) >= retryTimeout(2) + _retry_jitter) {   // signed manifest = 2 fragments
-      if (++_mf_retries > OTA_MANIFEST_MAX_RETRY) { endManifestPhase(FAILED); rediscover(); return; }
-      noteRetry();
-      // every node that heard the same HAVE asked on the same instant: do not retry in step
-      if (trainAware()) _retry_jitter = (rngNext() >> 8) % retrySpread();
-      GetManifestMsg gm; memcpy(gm.manifest_id, _fid, 4);
-      // request only the manifest fragments still missing; 0xFFFF ("send all") until we know frag_total
-      gm.want_mask = (_mf_total > 0) ? (uint16_t)(frag_full_mask(_mf_total) & ~_mf_mask) : 0xFFFF;
-      if (gm.want_mask == 0) gm.want_mask = 0xFFFF;    // safety: never send an empty request
-      uint8_t b[16];
-      emit(b, encode_get_manifest(b, sizeof(b), gm), false);
-    }
+    manifestRetryStep();
+    if (_fstate != WANT_MANIFEST) return;
     _loop_last_mfmask = _mf_mask;
     return;
   }
@@ -1663,7 +1706,8 @@ void OtaManager::on_message(const uint8_t* msg, uint16_t len) {
     case OTA_LEAVES:       { LeavesMsg lm; if (decode_leaves(msg, len, lm)) cancelServe(lm.manifest_id, 0, ANS_LEAVES); }
                            handleLeaves(msg, len); break;
     case OTA_REQ:          noteOverheardReq(msg, len); handleReq(msg, len); break;
-    case OTA_DATA:         handleData(msg, len); noteOverheardData(msg, len); break;
+    case OTA_DATA:         handleData(msg, len); noteOverheardData(msg, len);
+                           { DataMsg dm; if (decode_data(msg, len, dm)) noteHeardMota(dm.manifest_id); } break;
     case OTA_REQ_PROOF:    handleReqProof(msg, len); break;
     case OTA_PROOF:        handleProof(msg, len); noteOverheardProof(msg, len); break;
     case OTA_NUDGE:        handleNudge(msg, len); break;
