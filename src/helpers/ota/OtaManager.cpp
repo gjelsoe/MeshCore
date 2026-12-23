@@ -1129,10 +1129,7 @@ void OtaManager::handleData(const uint8_t* m, uint16_t n) {
   bool own_busy = _reasm_block != NO_BLOCK && (_reasm_mask != 0 || _awaiting_proof);
   int xi = (idx == _reasm_block) ? -1 : xslotFind(idx);
   if (idx != _reasm_block && xi < 0) {
-    // A block nobody here is assembling yet (overheard from a peer's request). Only take it if it lies in
-    // the flash unit we are filling — committing a block further ahead would push a flash store's sliding
-    // page forward and turn the rest of this unit into read-modify-write erases.
-    if (unitOf(idx) != _focus_unit) return;
+    // A block nobody here is assembling yet (overheard from a peer's request).
     if (own_busy) {                                         // our own block is in flight -> overhear slot
       xi = xslotAlloc(idx);
       if (xi < 0) return;                                   // OTA_REASM_SLOTS == 1: no overhearing
@@ -1226,6 +1223,7 @@ void OtaManager::noteTrainReq(const uint8_t* m, uint16_t n) {
   if (_fstate == FETCHING && rq.block_idx == _asked_block && memcmp(rq.manifest_id, _fid, 4) == 0) return;
   _peer_active = true; _peer_active_at = _now_ms;
   expectTrain(rq.manifest_id, rq.block_idx, 2);     // room for the first fragment; that one tells the rest
+  recallRequest();
 }
 
 void OtaManager::noteTrainData(const uint8_t* m, uint16_t n) {
@@ -1246,6 +1244,7 @@ void OtaManager::noteTrainData(const uint8_t* m, uint16_t n) {
   uint32_t left = (uint32_t)__builtin_popcount((uint32_t)mask >> (k + 1));
   if (mask == frag_full_mask(nf)) left++;            // the proof goes out behind a whole block
   expectTrain(dm.manifest_id, dm.block_idx, left);
+  recallRequest();
 }
 
 void OtaManager::noteTrainProof(const uint8_t* m, uint16_t n) {
@@ -1257,11 +1256,21 @@ void OtaManager::noteTrainProof(const uint8_t* m, uint16_t n) {
 // Our next request: at once, unless someone else's train is on the air. While other fetchers are active it also
 // waits the random spread, or everyone who heard the train end would start on the same instant.
 void OtaManager::submitRequest() {
-  bool peers = _peer_active && (uint32_t)(_now_ms - _peer_active_at) < 2 * OTA_TRAIN_MAX_PKTS * trainSlotMs();
+  bool peers = _peer_active && (uint32_t)(_now_ms - _peer_active_at) < OTA_PEER_ACTIVE_MS;
   if (!trainAware() || (!trainBusy() && !peers)) { _held = false; requestMissing(); return; }
-  if (_held) return;
+  if (!_held) holdRequest();
+}
+
+void OtaManager::holdRequest() {
   uint32_t spread = 2 * trainSlotMs(); if (spread < 500) spread = 500;
   _held = true; _held_since = _now_ms; _held_spread = rngNext() % spread;
+}
+
+// Our request may already be in the TX queue when the first packet of someone else's train is heard.
+void OtaManager::recallRequest() {
+  if (_fstate != FETCHING || !trainBusy() || !_recall_fn || !_recall_fn(_recall_ctx)) return;
+  _proof_hold = false;                               // (requestMissing() asks for the proof if that was it)
+  holdRequest();
 }
 
 void OtaManager::heldRequestStep() {
@@ -1416,7 +1425,6 @@ uint32_t OtaManager::pickMissingBlock() {
     cnt[depri ? 2 : (unitEndOf(i) != u ? 1 : 0)]++;
   }
   if (any == _fbc) return _fbc;                              // nothing missing
-  _focus_unit = focus;
   uint8_t cls = cnt[0] ? 0 : (cnt[1] ? 1 : 2);
   if (cnt[cls] == 0) return any;
   // pass 2: the k-th candidate of the chosen class (k from the per-node RNG)

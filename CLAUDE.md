@@ -135,6 +135,10 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
 ## Changes 2026-12-23 (host-tested only)
 
 - Main channel: fragment-train wait; `shared:n`; at most 60 s of saved-up OTA airtime in one go.
+- Two fetchers at once (seen on hardware: one progressed, the other stayed on "downloading"; reproduced in a 3-node
+  simulation): overheard blocks are kept wherever they lie in the image; a queued request is recalled when a train
+  starts; the random spread lasts 5 min after a peer was heard. Flash stores: blocks in any order (ESP32 blanked a
+  page it returned to; nRF52 blanked a partly filled page after a reboot-resume), checked on the host with RAM flash.
 - Autofetch: switching it on asks all known sources again; `ota ls` shows `[skipped: <why>]`.
 - Fastlane: first PING after 0.8 s (the seeder follows 600 ms after the fetcher); `BACK?`; one neighbour's refusal
   neither stops the REQ repeats nor blocks the next attempts; a busy seeder answers "busy" (it was silent);
@@ -195,4 +199,6 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
 - Possible: install/download time window for automatic updates (operators always bypass it).
 - Possible: small random TX delay for origin OTA answers on multi-hop links (hidden-node collisions).
 - With only refusing (or no) fastlane neighbours an attempt holds the block requests ~15 s, up to 3 times.
-- Fetchers share blocks only inside the 4 KB flash unit each is filling, so nodes far apart in progress share little.
+- Every repeater in range relays every OTA packet (up to `hops`) and pays for it from its own airtime share, also
+  when all nodes hear each other. In a 3-node simulation that about doubles the time. Idea: don't relay a packet
+  whose relayed copy was already heard, or DATA for a fetch where every known fetcher is direct.

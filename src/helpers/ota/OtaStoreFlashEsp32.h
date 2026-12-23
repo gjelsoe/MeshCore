@@ -67,6 +67,7 @@ class OtaStoreFlashEsp32 : public OtaStore {
   uint8_t  _trailer[5];
   uint32_t _meta_flush = 0;                  // whole-sector byte count to program for the meta buffer
   uint32_t _pay_max_sec = 0;                 // highest payload slot-sector opened (out-of-order detection)
+  bool     _pay_any = false;                 // _pay_max_sec is valid (a payload sector was opened)
   bool     _pay_open = false;                // a sliding sector is currently buffered in _pay
   bool     _flushed = false;
   bool     _io_ok = true;                    // cleared if any flash erase/write/read fails

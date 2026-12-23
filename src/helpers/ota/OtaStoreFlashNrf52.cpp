@@ -49,7 +49,12 @@ uint8_t* OtaStoreFlashNrf52::write_slot(uint32_t pos) {
   if (pos >= _total - 5)     return _trailer + (pos - (_total - 5));
   uint32_t page = pos / PG;
   if (page == 0)             return _meta_page + pos;
-  if (page > _pay_idx) { flush_pay(); _pay_idx = page; memset(_pay_page, 0xFF, PG); }  // advance, fresh page
+  if (page > _pay_idx) {                                               // advance
+    // start from what flash holds: after reopen() the page can already have verified blocks in it (0xFF here
+    // erased them, and the download failed its final check). In a fresh download it is old contents, overwritten.
+    flush_pay(); _pay_idx = page;
+    memcpy(_pay_page, (const uint8_t*)(uintptr_t)(_write_start + page * PG), PG);
+  }
   if (page == _pay_idx)      return _pay_page + (pos - page * PG);
   return nullptr;                                                      // page < _pay_idx: already flushed
 }

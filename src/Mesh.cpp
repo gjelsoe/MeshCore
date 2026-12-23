@@ -49,6 +49,24 @@ uint16_t Mesh::otaBacklogAdapter(void* ctx) {
   return (uint16_t)m->_mgr->getOutboundTotal();
 }
 
+// Take our own OTA request back out of the TX queue (OtaManager::set_recall_fn). Own = no hop in the path yet.
+bool Mesh::otaRecallAdapter(void* ctx) {
+  Mesh* m = (Mesh*)ctx;
+  bool any = false;
+  for (int i = m->_mgr->getOutboundTotal() - 1; i >= 0; i--) {
+    Packet* p = m->_mgr->getOutboundByIdx(i);
+    if (!p || p->getPayloadType() != PAYLOAD_TYPE_OTA || p->getPathHashCount() != 0) continue;
+    uint8_t t = ota::ota_msg_type(p->payload, p->payload_len);
+    if (t != ota::OTA_REQ && t != ota::OTA_REQ_PROOF) continue;
+    p = m->_mgr->removeOutboundByIdx(i);
+    if (!p) continue;
+    ota::ota_ctx().air.refund(m->otaAirtimeFor(p));
+    m->releasePacket(p);
+    any = true;
+  }
+  return any;
+}
+
 // `ota config fastlane`: handshake messages go zero-hop (never relayed, highest priority — they are few and
 // the switch waits for them to be on the air).
 void Mesh::otaFlSendAdapter(void* ctx, const uint8_t* msg, uint16_t len) {
@@ -126,6 +144,7 @@ void Mesh::begin() {
   ota::ota_ctx().manager.set_seeder_id(self_id.pub_key);      // node id (pubkey[0:4]) for advert seeder count
   ota::ota_ctx().manager.set_node_pub(self_id.pub_key);       // OTA_NUDGE addresses us by pubkey prefix
   ota::ota_ctx().manager.set_backlog_fn(Mesh::otaBacklogAdapter, this);   // OTA serve backpressure
+  ota::ota_ctx().manager.set_recall_fn(Mesh::otaRecallAdapter, this);
   ota::ota_ctx().air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
   ota::ota_ctx().lane_air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
   ota::ota_ctx().fastlane.begin(Mesh::otaFlSendAdapter, Mesh::otaFlRadioAdapter, this, self_id.pub_key);

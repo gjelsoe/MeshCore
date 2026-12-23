@@ -317,7 +317,8 @@ until the node downloads something new (the update lives in the same flash area)
 the next reboot.
 
 Several nodes that download the same update help each other: a node keeps the parts it hears others ask for.
-`ota status` counts them as `shared:n`.
+`ota status` counts them as `shared:n`. If all your nodes hear each other directly, `ota config hops 0` on each of
+them stops them from repeating every update packet, which roughly halves the airtime (`ota config hops 3` = default).
 
 To update *this* node to a specific update you can see in `ota ls`: `ota update <mid>` (add `fetch` to only
 download it).

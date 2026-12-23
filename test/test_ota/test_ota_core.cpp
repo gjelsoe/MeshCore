@@ -2812,6 +2812,62 @@ TEST(OtaTrain, ALoneFetcherAsksForTheNextBlockAtOnce) {
   EXPECT_EQ(r.client.blocksShared(), 0u);
 }
 
+// A node that fell behind keeps every block the others fetch, wherever it lies in the image (it used to take only
+// blocks in the 4 KB flash unit its own request was filling, and before its first request none at all).
+TEST(OtaTrain, OverhearsBlocksOutsideTheUnitItIsFilling) {
+  struct Units : OtaStoreRam<4096> { uint32_t write_unit(uint32_t off) const override { return 500 + off / 1024; } };
+  g_q.clear();
+  OtaManager server, client; Units store; SendTo to_client{&client}, to_server{&server};
+  server.begin(0, sim_send, &to_client); client.begin(SIM_TARGET_ID, sim_send, &to_server);
+  client.set_fetch_store(&store); client.set_airtime_ms(1000); client.set_packet_ms(1000);
+  ASSERT_TRUE(server.serve(SIM_MOTA, SIM_MOTA_LEN));
+  MotaManifest m; ASSERT_TRUE(mota_parse(SIM_MOTA, SIM_MOTA_LEN, m));
+  client.set_clock(100000); server.set_clock(100000);
+  auto deliver = [] { while (!g_q.empty()) { SimMsg s = std::move(g_q.front()); g_q.erase(g_q.begin());
+                                             s.dest->on_message(s.bytes.data(), (uint16_t)s.bytes.size()); } };
+  client.pull(m.merkle_root, SIM_TARGET_ID); deliver();            // (the clock stands still)
+  ASSERT_EQ(client.fetchState(), OtaManager::FETCHING);            // own first request still held
+  uint32_t n = 0;
+  for (uint32_t i = m.block_count; i-- > 0; ) {                    // a peer fetches from the far end
+    ReqMsg q; memcpy(q.manifest_id, client.fetchManifestId(), 4); q.block_idx = (uint16_t)i; q.want_mask = 0xFFFF;
+    uint8_t b[16]; uint16_t l = encode_req(b, sizeof b, q);
+    client.on_message(b, l); server.on_message(b, l); deliver();
+    EXPECT_EQ(client.blocksHave(), ++n);
+  }
+  EXPECT_EQ(client.fetchState(), OtaManager::COMPLETE);
+}
+
+// A request still in the TX queue when a peer's train starts is taken back and sent after it (the radio's
+// busy-channel timeout would force it out in the middle).
+TEST(OtaTrain, AQueuedRequestIsTakenBackWhenATrainStarts) {
+  struct Q { bool waiting = false; int recalls = 0; } q;
+  TrainRig r;
+  r.client.set_recall_fn([](void* c) { Q& s = *(Q*)c; bool w = s.waiting; s.waiting = false; s.recalls += w; return w; }, &q);
+  r.run(3100);                                                     // first request "sent" (still queued)
+  ASSERT_EQ(r.reqs(), 1); q.waiting = true;
+  r.hear_req(3, 0x3F);
+  EXPECT_EQ(q.recalls, 1);
+  for (uint32_t k = 0; k < 6; k++) { r.run(TrainRig::SLOT); r.hear_frag(3, k); }
+  EXPECT_EQ(r.reqs(), 1) << "not during the train";
+  r.run(3 * TrainRig::SLOT + 100);
+  EXPECT_EQ(r.reqs(), 2) << "but right after it, not only at the retry timeout";
+}
+
+// Two fetchers complete a block on the same packet: long after the last overheard request they must still not ask
+// on the same instant.
+TEST(OtaTrain, RequestsStaySpreadWhileAnotherFetcherIsAround) {
+  int late = 0;
+  for (int i = 0; i < 4; i++) {
+    TrainRig r; uint8_t id[4] = {(uint8_t)(i + 1), 2, 3, 4}; r.client.set_seeder_id(id);
+    r.hear_req(3, 0x01); r.run(60000);                             // a minute without hearing the peer
+    ReqMsg q; memcpy(q.manifest_id, r.client.fetchManifestId(), 4); q.block_idx = 0; q.want_mask = 0x3F;
+    uint8_t b[16]; uint16_t n = encode_req(b, sizeof b, q);
+    r.server.on_message(b, n); int before = r.reqs(); r.deliver();  // a block arrives; no peer request heard
+    if (r.client.blocksHave() == 1 && r.reqs() == before) late++;
+  }
+  EXPECT_GE(late, 3) << "the next request waits a random moment";
+}
+
 // Blocks that arrive with a peer's request count as shared (`ota status`: shared:n).
 TEST(OtaTrain, BlocksHeardFromAPeersRequestAreCountedAsShared) {
   TrainRig r;
@@ -2829,6 +2885,14 @@ TEST(OtaTrain, BlocksHeardFromAPeersRequestAreCountedAsShared) {
 
 // A node without saved prefs offers deltas only (CommonCLI does not touch the context when there is no prefs file).
 #include "helpers/ota/OtaContext.h"
+TEST(OtaAirtimeShare, ARecalledPacketIsRefunded) {
+  OtaAirtime a; a.set_budget(0.5f, 3600000);
+  uint32_t full = a.avail_ms(1000);
+  a.take(1000, 5000); EXPECT_EQ(a.avail_ms(1000), full - 5000);
+  a.refund(5000); EXPECT_EQ(a.avail_ms(1000), full); EXPECT_EQ(a.used_ms(), 0u);
+  a.refund(5000); EXPECT_EQ(a.avail_ms(1000), full) << "never above the bucket";
+}
+
 TEST(OtaServeMode, ANewNodeOffersDeltasOnly) {
   auto c = std::make_unique<OtaContext>();
   EXPECT_FALSE(c->manager.serve_full());

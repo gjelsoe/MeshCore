@@ -62,6 +62,14 @@ struct OtaAirtime {
     if (_avail_ms < 0.0f) _avail_ms = 0.0f;
   }
 
+  // A charged packet was taken back out of the TX queue unsent.
+  void refund(uint32_t cost_ms) {
+    _used_ms -= cost_ms < _used_ms ? cost_ms : _used_ms;
+    if (!limited()) return;
+    _avail_ms += (float)cost_ms;
+    if (_avail_ms > (float)bucket_ms()) _avail_ms = (float)bucket_ms();
+  }
+
   // One OTA transmission: true = send it (charged), false = over budget, don't send.
   bool take(uint32_t now, uint32_t cost_ms) {
     if (!operator_tx && !allow(now, cost_ms)) return false;

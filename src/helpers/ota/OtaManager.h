@@ -108,6 +108,9 @@ typedef bool (*ServeReadFn)(void* ctx, uint32_t off, uint8_t* buf, uint32_t len)
 #ifndef OTA_TRAIN_GAP_MS
 #define OTA_TRAIN_GAP_MS 50         // slack per packet of a train (the holder's turnaround between packets)
 #endif
+#ifndef OTA_PEER_ACTIVE_MS
+#define OTA_PEER_ACTIVE_MS 300000   // another fetcher was heard this recently: spread our requests randomly (both
+#endif                              // complete a block on the same packet, so they would ask on the same instant)
 #ifndef OTA_TRAIN_MAX_PKTS
 #define OTA_TRAIN_MAX_PKTS 16       // never hold a request longer than this many packets (two whole blocks), so a
 #endif                              // busy channel delays a fetcher but cannot starve it
@@ -417,6 +420,11 @@ public:
   // Live TX-queue depth of this node (Mesh: packets waiting in the outbound queue). nullptr = unknown.
   typedef uint16_t (*BacklogFn)(void* ctx);
   void set_backlog_fn(BacklogFn fn, void* ctx) { _backlog_fn = fn; _backlog_ctx = ctx; }
+  // Take our own request (REQ / REQ_PROOF) back out of the TX queue; true if one was still waiting there. Used
+  // when someone else's fragment train starts: a packet stuck behind it is forced out by the radio's busy-channel
+  // timeout after 4 s, right into the train.
+  typedef bool (*RecallFn)(void* ctx);
+  void set_recall_fn(RecallFn fn, void* ctx) { _recall_fn = fn; _recall_ctx = ctx; }
   // A manifest id that was installed and rolled back by the boot guard: never auto-fetched again (a
   // manual `ota pull` of that id still works). nullptr clears it.
   void set_blocked_mid(const uint8_t* mid) {
@@ -628,6 +636,10 @@ private:
   void       noteTrainData(const uint8_t* m, uint16_t n);   // a DATA fragment heard: how many follow it?
   void       noteTrainProof(const uint8_t* m, uint16_t n);  // a proof ends its block's train
   void       submitRequest();                  // requestMissing() now, or once the current train is over
+  void       holdRequest();                    // wait for the train to end, plus a random spread
+  void       recallRequest();                  // a train starts: hold a request that is still in the TX queue
+  RecallFn   _recall_fn = nullptr;
+  void*      _recall_ctx = nullptr;
   void       heldRequestStep();                // send a held request when its time has come
   struct TrainReq { uint8_t mid[4]; uint32_t blk; uint16_t mask; };
   TrainReq   _treq[4] = {{{0}, NO_BLOCK, 0}, {{0}, NO_BLOCK, 0}, {{0}, NO_BLOCK, 0}, {{0}, NO_BLOCK, 0}};
@@ -752,16 +764,16 @@ private:
   uint16_t   _loop_last_mask = 0;              // fragment-level stall detection in loop()
   uint8_t    _reasm_buf[OTA_MAX_BLOCK];
   // overhear slots (OTA_REASM_SLOTS-1): blocks other fetchers requested, assembled from their broadcast
-  // DATA and committed when the (also broadcast) PROOF passes. Only blocks in the current flash write unit
-  // (_focus_unit) are taken, so overhearing never pushes a flash store's sliding page forward.
+  // DATA and committed when the (also broadcast) PROOF passes. Any missing block is taken, also outside the
+  // flash write unit our own requests are filling: that costs a flash store an extra page write now and then, but
+  // a node that fell behind would otherwise throw away everything the others fetch.
   static const uint8_t OTA_XSLOTS = OTA_REASM_SLOTS - 1;
   struct XSlot {
     uint32_t block; uint16_t mask, need; uint32_t last_ms; bool proof_asked;
     uint8_t  buf[OTA_MAX_BLOCK];
   };
   XSlot      _xs[OTA_XSLOTS ? OTA_XSLOTS : 1];
-  uint32_t   _focus_unit = 0;                  // lowest flash write unit that still has missing blocks
-  void       clearXSlots() { for (uint8_t i = 0; i < OTA_XSLOTS; i++) _xs[i].block = NO_BLOCK; _focus_unit = 0; }
+  void       clearXSlots() { for (uint8_t i = 0; i < OTA_XSLOTS; i++) _xs[i].block = NO_BLOCK; }
   int        xslotFind(uint32_t blk) const;
   int        xslotAlloc(uint32_t blk);
   bool       inXSlot(uint32_t blk) const { return xslotFind(blk) >= 0; }

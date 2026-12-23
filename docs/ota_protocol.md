@@ -348,7 +348,8 @@ resume). Stores keep `leaves[]` in RAM until flush and never auto-GC, preserving
 **Flash-store note (RX-safe writes):** a flash page-erase halts the CPU (~85 ms on nRF52) and starves LoRa
 RX, so the flash stores (`OtaStoreFlashNrf52`/`OtaStoreFlashEsp32`) **coalesce writes to the erase unit**
 (4 KB page / sector) and commit each once off the per-packet path — RAM stays O(one page), not O(image). A
-small delta that fits page 0 does zero flash I/O until COMPLETE.
+small delta that fits page 0 does zero flash I/O until COMPLETE. Blocks may arrive in any order (overheard ones
+do): a page that is opened again is read back first.
 
 ---
 
@@ -546,6 +547,8 @@ be needlessly slow and centralized. Mitigations (all in `OtaManager`, reusing th
 
 - **Overhearing fills holes for free.** Every fetcher accepts any *broadcast* `OTA_DATA` for its mid, not
   just data it requested. So within a broadcast neighbourhood, one peer's request serves everyone who hears it.
+  Any missing block is kept, also one outside the flash page the node's own requests are filling (its own requests
+  still go page by page). Before, a node that fell behind dropped everything the others fetched.
 - **De-correlated requests.** A fetcher picks a **random** missing block (not lowest-first), so N fetchers
   don't lockstep on the same block; collectively they pull different blocks and everyone overhears them all.
   Each fetch also holds its first REQ a random `OTA_REQ_SPREAD_MS` so simultaneous starters don't burst together.
@@ -565,8 +568,10 @@ be needlessly slow and centralized. Mitigations (all in `OtaManager`, reusing th
   until it is over: the packets left come from the REQ's want mask (whole block if the REQ was not heard) and
   `frag_off`, each counted as one full packet's raw airtime + `OTA_TRAIN_GAP_MS` (50). The proof ends the wait.
   A REQ heard on its own holds the channel for two packets. After a train, or while another fetcher was active
-  recently, a random spread (2 packets, at least 500 ms) follows, so not everyone who heard the train end
-  starts at the same instant. A REQ is held for at most `OTA_TRAIN_MAX_PKTS` (16) packets, so a busy channel
+  in the last 5 minutes (`OTA_PEER_ACTIVE_MS`), a random spread (2 packets, at least 500 ms) follows: two fetchers
+  complete a block on the same packet and would otherwise ask at the same instant. A request that is still in the
+  TX queue when a train starts is taken back and held too (`set_recall_fn`): behind a train the radio's busy-channel
+  timeout forces a queued packet out after 4 s, into the middle of it. A REQ is held for at most `OTA_TRAIN_MAX_PKTS` (16) packets, so a busy channel
   slows a fetcher but cannot starve it. A lone fetcher hears no trains but its own answers (one ends when its
   block is complete) and is not slowed down. Not used on the fastlane (one fetcher only).
   `ota status` counts the blocks that came with someone else's request: `shared:n`.

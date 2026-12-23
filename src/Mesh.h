@@ -198,6 +198,7 @@ protected:
   // companion, room, sensor, ...) gets fetch/serve/apply without per-example wiring.
   static void otaSendAdapter(void* ctx, const uint8_t* msg, uint16_t len, bool flood);
   static uint16_t otaBacklogAdapter(void* ctx);
+  static bool   otaRecallAdapter(void* ctx);           // take our own OTA request back out of the TX queue
   unsigned long _next_ota_tick = 0;
   unsigned long _next_ota_announce = 0;   // auto-advertise our own fw: boot burst + every OTA_ANNOUNCE_INTERVAL
   uint8_t       _ota_announce_count = 0;  // adverts sent so far (boot burst before settling to daily)

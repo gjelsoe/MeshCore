@@ -71,7 +71,7 @@ bool OtaStoreFlashEsp32::begin(uint32_t total_size) {
   if (!_meta) { _total = 0; return false; }
   memset(_meta, 0xFF, _meta_flush);
   memset(_trailer, 0xFF, sizeof(_trailer));
-  _pay_open = false; _pay_sec = 0; _pay_max_sec = 0; _flushed = false;
+  _pay_open = false; _pay_sec = 0; _pay_max_sec = 0; _pay_any = false; _flushed = false;
   _io_ok = true;
   return true;
 }
@@ -120,13 +120,14 @@ void OtaStoreFlashEsp32::flush_pay() {
 
 void OtaStoreFlashEsp32::open_pay(uint32_t sec) {
   if (_pay_open) flush_pay();
-  if (sec < _pay_max_sec) {
-    // revisiting an already-flushed sector (out-of-order block) -> read it back so the gaps we don't
-    // touch are preserved (they were programmed as 0xFF or earlier block data); we erase+reprogram on flush.
+  if (_pay_any && sec <= _pay_max_sec) {
+    // revisiting a sector (out-of-order block) -> read it back so earlier blocks in it are preserved; we
+    // erase+reprogram on flush. A sector that was skipped holds old flash contents there: harmless, the leaves
+    // tell which blocks are present.
     if (esp_partition_read(_part, (size_t)sec * SEC, _pay, SEC) != ESP_OK) _io_ok = false;
   } else {
     memset(_pay, 0xFF, SEC);                          // fresh sector
-    _pay_max_sec = sec;
+    _pay_max_sec = sec; _pay_any = true;
   }
   _pay_sec = sec; _pay_open = true;
 }
@@ -232,6 +233,7 @@ bool OtaStoreFlashEsp32::reopen() {
               if (_full || esp_partition_read(_part, _write_start + (_total - 5), _trailer, sizeof(_trailer)) != ESP_OK)
                 memset(_trailer, 0xFF, sizeof(_trailer));
               _pay_open = false; _pay_sec = 0; _flushed = false; _io_ok = true;
+              _pay_any = true;
               _pay_max_sec = (_pay_part0 + _pay_size + SEC) / SEC;   // treat all payload sectors as seen -> RMW preserves committed blocks
               OTA_DBG("OTA esp32: reopen %s total=%u meta_part=%u\n", _full ? "FULL" : "DELTA", (unsigned)total, (unsigned)o);
               return true;
