@@ -2988,6 +2988,42 @@ TEST(OtaHolders, ASingleHolderAnswersAtOnce) {
   for (uint32_t b = 0; b < 3; b++) { size_t k = r.out[0].size(); r.ask_block(b); EXPECT_GT(r.out[0].size(), k); r.run(8000, false); }
 }
 
+// A node that boots long after the others announced still finds their update: they answer its boot beacons.
+struct BootRig {
+  OtaManager h[2], n; SendTo dummy{nullptr}; uint32_t t = 5 * 3600000u; int beacons = 0; OtaStoreRam<4096> st;
+  BootRig(bool both) : both(both) {
+    for (int i = 0; i < 2; i++) { uint8_t id[4] = {(uint8_t)(0x21 + 0x10 * i), 7, 7, 7}; h[i].begin(0, sim_send, &dummy); h[i].set_seeder_id(id);
+                                  if (i == 0 || both) h[i].serve(SIM_MOTA, SIM_MOTA_LEN); }
+    uint8_t id[4] = {0x99, 1, 1, 1}; n.begin(SIM_TARGET_ID, sim_send, &dummy); n.set_seeder_id(id); n.set_fetch_store(&st);
+    n.set_autofetch(OtaManager::AUTOFETCH_ANY); g_q.clear();
+  }
+  bool both;
+  void run(uint32_t ms, uint32_t beacon_every, int count) {         // every packet reaches everybody
+    OtaManager* all[3] = {&h[0], &h[1], &n}; uint32_t next = t;
+    for (uint32_t e = t + ms; t < e; t += 1000) for (OtaManager* m : all) {
+      m->set_clock(t); if (m == &n && count > 0 && t >= next) { m->announce(); next += beacon_every; count--; }
+      m->loop();
+      while (!g_q.empty()) { SimMsg s = std::move(g_q.front()); g_q.erase(g_q.begin());
+        if (s.bytes[0] == OTA_ADV && memcmp(&s.bytes[2], n_id, 4) != 0) beacons++;
+        for (OtaManager* o : all) { o->set_clock(t); o->on_message(s.bytes.data(), (uint16_t)s.bytes.size()); } }
+    }
+  }
+  const uint8_t n_id[4] = {0x99, 1, 1, 1};
+};
+
+TEST(OtaBoot, AJustBootedNodeFindsTheUpdateByItself) {
+  BootRig r(true);
+  r.run(180000, 20000, 4);
+  EXPECT_EQ(r.n.fetchState(), OtaManager::COMPLETE);
+  EXPECT_GE(r.beacons, 1); EXPECT_LE(r.beacons, 3) << "the holders do not all answer every beacon";
+}
+
+TEST(OtaBoot, PeriodicBeaconsAreNotAnswered) {
+  BootRig r(true);
+  r.run(3600000, 60000, 50);
+  EXPECT_EQ(r.beacons, 0);
+}
+
 // Autofetch that never got the manifest asks the source again later, a limited number of times.
 TEST(OtaAutofetch, AManifestThatNeverArrivedIsTriedAgainLater) {
   g_q.clear();

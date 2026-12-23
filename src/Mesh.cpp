@@ -237,7 +237,10 @@ void Mesh::loop() {
     // slot on ESP32), so neighbours on the old firmware fetch the small delta from us; beacon it right away
     if (!_ota_tail_tried && !ota::bootguard_pending()) {
       _ota_tail_tried = true;
-      if (ota::ota_open_tail(ota::ota_ctx())) ota::ota_ctx().manager.announce();
+      if (ota::ota_open_tail(ota::ota_ctx())) {        // beacon it like at boot: a single one may get lost, and
+        _ota_announce_count = 0;                       // the next would be a day away
+        _next_ota_announce = futureMillis(0);
+      }
     }
     _next_ota_tick = futureMillis(3000);
   }

@@ -92,6 +92,16 @@ typedef bool (*ServeReadFn)(void* ctx, uint32_t off, uint8_t* buf, uint32_t len)
 #ifndef OTA_QUERY_SPREAD_MS
 #define OTA_QUERY_SPREAD_MS 4000    // random jitter span so 50 neighbours don't all query at once (storm)
 #endif
+// A node that just booted beacons a few times ~20 s apart. Our own next beacon may be a day away, so a holder
+// answers with one now, or the new node would not hear of the update until then.
+#ifndef OTA_BURST_GAP_MIN_MS
+#define OTA_BURST_GAP_MIN_MS 10000  // two beacons of one node this far apart (not a relayed copy) ...
+#define OTA_BURST_GAP_MAX_MS 45000  // ... and at most this far (not the periodic one, >= 1 min): it just booted
+#endif
+#ifndef OTA_WELCOME_SPREAD_MS
+#define OTA_WELCOME_SPREAD_MS 8000  // random wait before the answer; cancelled if a node with the same set beacons
+#define OTA_WELCOME_EVERY_MS 60000  // at most one such answer per minute
+#endif
 #ifndef OTA_REQ_SPREAD_MS
 #define OTA_REQ_SPREAD_MS 3000      // initial random hold before a fetch's first REQ (de-sync N fetchers)
 #endif
@@ -824,6 +834,12 @@ private:
   struct Source { uint8_t seeder[4]; uint8_t digest[4]; uint8_t n_motas; uint32_t last_ms; bool have_catalog;
                   uint32_t query_ms; uint8_t qtries; };   // discovery retry: last query time + attempts
   void       retryDiscovery();                 // re-query a known source whose catalog never arrived
+  void noteBeacon(const uint8_t* seeder, const uint8_t* digest);   // answer a node that just booted with our beacon
+  struct Beacon { uint8_t id[4]; uint32_t at; bool used; };
+  Beacon   _bcn[8] = {};
+  uint8_t  _bcn_i = 0;
+  bool     _welcome = false, _welcomed = false;
+  uint32_t _welcome_at = 0, _welcomed_at = 0;
   void rediscover();                 // autofetch: a manifest never arrived -> query the sources again later
   Source     _sources[OTA_MAX_SOURCES];
   uint8_t    _n_src = 0;

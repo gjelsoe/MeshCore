@@ -702,6 +702,7 @@ void OtaManager::handleAdv(const uint8_t* m, uint16_t n) {
   if (!decode_adv(m, n, a)) return;
   bool have_sid = (_seeder_id[0] | _seeder_id[1] | _seeder_id[2] | _seeder_id[3]) != 0;
   if (have_sid && memcmp(a.seeder_id, _seeder_id, 4) == 0) return;   // our own beacon, re-flooded
+  noteBeacon(a.seeder_id, a.set_digest);                             // (also from a node that offers nothing)
   if (a.n_motas == 0) return;                                        // source offers nothing
 
   int slot = -1, lru = 0;                                            // find/insert the source (LRU evict)
@@ -720,6 +721,22 @@ void OtaManager::handleAdv(const uint8_t* m, uint16_t n) {
   // interested = auto-fetch enabled, or a manual pull/want is pending. (Browsing queries via queryAll().)
   bool interested = (_autofetch != AUTOFETCH_OFF) || _have_desired_mid || _desired_target;
   if (interested && !s.have_catalog) scheduleQuery(a.seeder_id, a.set_digest);  // jittered + suppressible
+}
+
+void OtaManager::noteBeacon(const uint8_t* seeder, const uint8_t* digest) {
+  int slot = -1;
+  for (uint8_t i = 0; i < 8; i++) if (_bcn[i].used && memcmp(_bcn[i].id, seeder, 4) == 0) { slot = i; break; }
+  uint32_t gap = slot >= 0 ? _now_ms - _bcn[slot].at : 0;
+  if (slot < 0) { slot = _bcn_i; _bcn_i = (uint8_t)((_bcn_i + 1) & 7); memcpy(_bcn[slot].id, seeder, 4); }
+  else if (gap < OTA_BURST_GAP_MIN_MS) return;                       // a relayed copy
+  _bcn[slot].at = _now_ms; _bcn[slot].used = true;
+  if (_n_serve == 0) return;
+  uint8_t mine[4]; setDigest(mine);
+  if (memcmp(digest, mine, 4) == 0) { _welcome = false; return; }    // it offers what we offer: nothing to tell it,
+                                                                     // and it has told the others
+  if (gap == 0 || gap > OTA_BURST_GAP_MAX_MS || _welcome) return;
+  if (_welcomed && (uint32_t)(_now_ms - _welcomed_at) < OTA_WELCOME_EVERY_MS) return;
+  _welcome = true; _welcome_at = _now_ms + 500 + (srngNext() >> 8) % OTA_WELCOME_SPREAD_MS;
 }
 
 // Schedule a catalog query after a random jitter (id ⊕ digest, so neighbours pick different delays). The
@@ -1565,6 +1582,10 @@ void OtaManager::loop() {
   hostNudgeTick();
   runPendingServes();                        // deferred (non-origin) answers whose delay has elapsed
   retryDiscovery();
+  if (_welcome && !_tx_paused && (int32_t)(_now_ms - _welcome_at) >= 0) {
+    _welcome = false; _welcomed = true; _welcomed_at = _now_ms;
+    announce();
+  }
   // fire a scheduled catalog query once its jitter has elapsed (unless overhearing already suppressed it)
   if (_pq_active && (int32_t)(_now_ms - _pq_at) >= 0) {
     _pq_active = false;

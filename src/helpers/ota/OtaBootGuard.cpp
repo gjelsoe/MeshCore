@@ -68,6 +68,11 @@ void finish(uint8_t result) {
   save();
 }
 
+// The trial image works. If the same update was rolled back here earlier, autofetch may take it again.
+void accept_mid() {
+  if (g_st.has_rej && memcmp(g_st.rej_mid, g_st.mid, 4) == 0) g_st.has_rej = 0;
+}
+
 // Select the previous slot and restart. Returns only if that failed.
 bool do_rollback(uint8_t result) {
   const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY,
@@ -137,6 +142,7 @@ void bootguard_loop(uint32_t uptime_ms, uint32_t rx_count) {
   if (!g_loaded || !g_st.pending) return;
   bool need_rx = OTA_BOOTGUARD_RX_DEADLINE_MS != 0;
   if (uptime_ms >= OTA_BOOTGUARD_CONFIRM_MS && (!need_rx || rx_count > 0)) {
+    accept_mid();
     finish(BG_CONFIRMED);
     return;
   }
@@ -157,6 +163,7 @@ namespace { struct BootGuardEarly { BootGuardEarly() { bootguard_on_boot(); } } 
 bool bootguard_confirm() {
   load();
   if (!g_st.pending) return false;
+  accept_mid();
   finish(BG_CONFIRMED_MANUAL);
   return true;
 }

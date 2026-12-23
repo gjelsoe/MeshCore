@@ -408,6 +408,13 @@ so the periodic beacon stays tiny regardless of catalog size:
 re-advertise). It is also emitted immediately whenever the served set changes (e.g. a host folder is
 attached/detached), so peers learn about newly-available firmware without waiting for the next interval:
 
+The same burst follows when a node starts to offer its previous delta (§8.9).
+
+A node that boots later would otherwise not hear of an update until the holders' next beacon. So a holder that hears
+two beacons of one node 10 to 45 s apart (the boot burst; a periodic beacon is never that close) answers with its own
+beacon after a random 0.5 to 8.5 s, at most once a minute. It does not answer a node that offers the same set, and
+drops the answer when another node with the same set beacons first.
+
 ```
 proto_ver       uint8 — OTA_PROTO_VER; a node ignores beacons of another version (never fetches from it)
 seeder_id[4]    advertiser node id = pubkey[0:4]; the QUERY address + distinct-source id

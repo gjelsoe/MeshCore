@@ -146,6 +146,10 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   REQ / REQ_PROOF / GET_MANIFEST are randomly spread, else nodes that lost the same packet retried in step for good;
   holders of the same mota take turns (`answerDelay()`, §8.6), else two or more nodes offering the same prev-delta
   answered on the same instant and a third node never got it.
+- A node put back to the old version did not autofetch (seen on hardware; `ota pull` worked): holders beacon once a
+  day, so it heard of nothing. Holders now answer the boot burst of another node (`noteBeacon()`, §8.1), and a node
+  that starts to offer its prev-delta sends a burst instead of one beacon. A confirmed trial clears an earlier
+  rollback mark of the same update (`accept_mid()`; a rolled back update is never autofetched, by design).
 - Autofetch: switching it on asks all known sources again; `ota ls` shows `[skipped: <why>]`.
 - Fastlane: first PING after 0.8 s (the seeder follows 600 ms after the fetcher); `BACK?`; one neighbour's refusal
   neither stops the REQ repeats nor blocks the next attempts; a busy seeder answers "busy" (it was silent);
