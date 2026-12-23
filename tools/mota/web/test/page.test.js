@@ -220,6 +220,17 @@ const FAKE_SERIAL = () => {
   assert(/2 of 2 node/.test(await page.textContent('#hostmsg')));
   console.log('ok    handed over: node copied', sim2.hostCopy.length, 'B, polls', sim2.hostPolls, '| node nudges', sim2.hostNudges.length);
 
+  // the computer slept (the clock jumps between two ticks): the folder is attached again without being asked
+  const awake = await page.evaluate(() => { const n = window.__sim.rx.length, now = Date.now; Date.now = () => now() + 300000; return n; });
+  await page.waitForFunction((n) => new TextDecoder().decode(Uint8Array.from(window.__sim.rx.slice(n))).includes('ota folder on'), awake, { timeout: 5000 });
+  console.log('ok    folder attached again after the computer slept');
+
+  // closing the page tells the node to detach (dispatched here: a really closed page could not be inspected)
+  const before = await page.evaluate(() => window.__sim.rx.length);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await page.waitForFunction((n) => new TextDecoder().decode(Uint8Array.from(window.__sim.rx.slice(n))).includes('\rota folder off\r\n'), before, { timeout: 2000 });
+  console.log('ok    `ota folder off` sent when the page closes');
+
   await page.click('#disconnect');
   await page.waitForFunction(() => /ota folder off\r\n$/.test(new TextDecoder().decode(Uint8Array.from(window.__sim.rx.slice(-40)))), null, { timeout: 8000 });
   const last = (await page.evaluate(() => new TextDecoder().decode(Uint8Array.from(window.__sim.rx.slice(-40)))));

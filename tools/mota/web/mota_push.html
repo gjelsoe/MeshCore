@@ -4311,10 +4311,16 @@ window.MOTA_WORKER_SRC = "/* detools-js 0.1.0; MIT; adapted for Uint8Array and b
   // drains and skips every other byte on its serial input (MotaSourceSerial::txn), so a console line that
   // arrives then is lost or cut in half. Write console lines only after the seeder traffic has been quiet.
   const QUIET_MS = 800;
-  let lastReqAt = 0, consoleQ = [], linkTick = null;
+  let lastReqAt = 0, consoleQ = [], linkTick = null, lastPump = 0;
+  const SLEPT_MS = 120000;     // more than a hidden tab's throttled timers (about one per minute)
   const quiet = () => parser && !parser.inFrame && Date.now() - lastReqAt >= QUIET_MS;
   function queueLine(text) { consoleQ.push(text); pumpConsole(); }
   function pumpConsole() {
+    // This computer slept: the node got no answers meanwhile and has detached the folder, and its notice may be
+    // lost. Attaching an attached folder again is harmless.
+    const now = Date.now(), slept = lastPump && now - lastPump > SLEPT_MS;
+    lastPump = now;
+    if (slept && serving && !checked) { log('This computer was asleep; attaching the folder again.'); folderOn(); return; }
     if (!writer || !quiet()) return;
     if (consoleQ.length) { writeLine(consoleQ.shift()); return; }
     if (checked) {
@@ -4339,7 +4345,7 @@ window.MOTA_WORKER_SRC = "/* detools-js 0.1.0; MIT; adapted for Uint8Array and b
       await port.open({ baudRate: +$('baud').value, bufferSize: 8192 });
       writer = port.writable.getWriter(); parser = new C.WireParser();
       $('dot').classList.add('on'); $('conn').textContent = 'Connected';
-      log('Connected to the USB node.', 'ok'); consoleQ = []; linkTick = setInterval(pumpConsole, 100); refresh(); readLoop();
+      log('Connected to the USB node.', 'ok'); consoleQ = []; lastPump = 0; linkTick = setInterval(pumpConsole, 100); refresh(); readLoop();
     } catch (e) { port = null; if (e.name !== 'NotFoundError') log('Connect failed: ' + e.message, 'err'); refresh(); }
   });
   async function readLoop() {
@@ -4515,6 +4521,12 @@ window.MOTA_WORKER_SRC = "/* detools-js 0.1.0; MIT; adapted for Uint8Array and b
   $('disconnect').addEventListener('click', disconnect);
   if ('serial' in navigator) navigator.serial.addEventListener('disconnect', (e) => { if (port && e.target === port) { log('USB node unplugged.', 'err'); disconnect(); } });
   window.addEventListener('beforeunload', (e) => { if (serving) { e.preventDefault(); e.returnValue = ''; } });
+  // The page really closes: stop the node from offering a folder nobody answers for. Best effort (the browser may
+  // drop the write); the node also notices by itself within about 45 s (SerialMotaSource::keepalive). The leading
+  // '\r' keeps bytes already in the node's line buffer out of the command. No quiet gap: there is no time to wait.
+  window.addEventListener('pagehide', () => {
+    if (serving && writer) writer.write(new TextEncoder().encode('\rota folder off\r\n')).catch(() => {});
+  });
 
   function sendCmd() { const v = $('cmd').value.trim(); if (!v || !writer) return; queueLine(v); $('cmd').value = ''; }
   $('send').addEventListener('click', sendCmd);

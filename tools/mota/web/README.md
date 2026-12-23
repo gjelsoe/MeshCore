@@ -23,7 +23,9 @@ It does what vk496's `motatool build` + `motatool serve --nudge` do for format 2
 Each target acts only if it was set up once with `ota key add <your signer public key>` and
 `ota config push trusted` (and installs by itself only with `ota config autoinstall trusted`; with `off` it
 downloads and waits for `ota install`) — it checks the signature before it downloads anything, so no password is involved.
-Keep the page open until the nodes have the update; *Disconnect* sends `ota folder off`.
+Keep the page open until the nodes have the update; *Disconnect* sends `ota folder off`, and so does closing the page
+(best effort; the node also notices within about 45 s that nobody answers). After the computer slept the page sends
+`ota folder on` again.
 
 Or click **Hand over to the USB node**: the page sends `ota host <mid>`, the node copies the package into its
 own flash (the page shows the copy from the READs it answers), verifies it and serves it itself; the page then
