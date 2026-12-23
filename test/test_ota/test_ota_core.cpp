@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <vector>
 #include <cstring>
 
@@ -2824,4 +2825,11 @@ TEST(OtaTrain, BlocksHeardFromAPeersRequestAreCountedAsShared) {
   r.run(20000, true);
   EXPECT_EQ(r.client.fetchState(), OtaManager::COMPLETE);
   EXPECT_EQ(r.client.blocksShared(), 1u) << "our own requests do not count";
+}
+
+// A node without saved prefs offers deltas only (CommonCLI does not touch the context when there is no prefs file).
+#include "helpers/ota/OtaContext.h"
+TEST(OtaServeMode, ANewNodeOffersDeltasOnly) {
+  auto c = std::make_unique<OtaContext>();
+  EXPECT_FALSE(c->manager.serve_full());
 }

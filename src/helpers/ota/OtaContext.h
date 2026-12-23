@@ -259,6 +259,10 @@ struct OtaContext {
     }
   }
 
+  // Before any prefs are loaded (first boot, or a role without them): offer deltas only. A node's full image is
+  // unsigned and ~1 MB, and nRF52 cannot install one (`ota config serve all` turns it on).
+  OtaContext() { manager.set_serve_full(false); }
+
   void begin(uint32_t target_id, OtaSend send, void* ctx, const char* hw = nullptr) {
     // Prefer the firmware's SELF-DESCRIBING EndF identity (docs §2) over the build-flag values the caller
     // passed — it's correct on any build (build.sh injection, bare IDE build, ...), so `ota ls`/`status`

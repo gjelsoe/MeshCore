@@ -663,11 +663,12 @@ overwritten or belongs to another update fails the checks and is simply not serv
 On both platforms the 4-byte local approval marker is served as `FF FF FF FF` ("not approved"), whatever the
 node itself left there.
 
-`ota config serve delta` (persisted; default `all`) stops a node from offering FULL images on its own: its
+`ota config serve delta` (persisted; the default, `all` turns it off) stops a node from offering FULL images on its own: its
 running firmware is not advertised/served and a completed full download is not re-seeded. Deltas are still
 offered (the previous delta above, re-seeded delta downloads, `ota host`), and so is anything the operator
 attaches (`ota folder`). Note: `ota pull <#> folder` (capture a remote node's exact firmware) needs that node
-to serve its own image, i.e. `serve all`. On ESP32 not for in-place deltas (codec 2: the in-place
+to serve its own image: set `ota config serve all` on it first. Prefs saved by firmware that had `all` as its
+default keep `all` until changed. On ESP32 not for in-place deltas (codec 2: the in-place
 workspace erases more of the slot).
 
 ### 8.10 Region scope (`ota config region`)

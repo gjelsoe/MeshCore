@@ -101,7 +101,7 @@ public:
   uint8_t ota_max_hops = 3;           // OTA flood reach in hops; 0=direct only (= OTA_HOP_LIMIT_DEFAULT)
   uint8_t ota_push = 0;               // accept OTA_NUDGE: 0=off, 1=trusted (signed + allowlisted only)
   uint8_t ota_host_mid[4] = {};       // `ota host`: mota hosted for other nodes (all zero = none)
-  uint8_t ota_serve = 0;              // 0 = serve all (own full image too), 1 = deltas only
+  uint8_t ota_serve = 1;              // 0 = serve all (own full image too), 1 = deltas only (= OtaContext default)
   uint32_t ota_fl_khz = 0;           // `ota config fastlane`: freq in kHz (0 = off), bw in Hz, sf, cr
   uint32_t ota_fl_bw = 0;
   uint8_t ota_fl_sf = 0;

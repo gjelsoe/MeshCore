@@ -78,7 +78,9 @@ editor, `SensorManager::powersaving_enabled`, FUNDING.yml (IoTThinks).
   the now-running slot; `TailMotaSource` serves it only if its `image_hash` equals the running image.
   Opened once the boot guard has confirmed the image. `ota status` shows `prev-delta:<mid>`.
 - **`ota config serve delta`**: hide the node's own full image (not even its manifest) and don't re-seed full
-  downloads; deltas, hosted motas and an attached folder are still offered. Default `all`.
+  downloads; deltas, hosted motas and an attached folder are still offered. Default
+  since 2026-12-23, set in `NodePrefs` **and** the `OtaContext` constructor (a node without a prefs file never syncs
+  prefs). Saved prefs always contain `serve`, so nodes that saved any setting before keep `all`.
   On nRF52 the container survives in the staging area until something new is staged. `ota prev off` stops serving it
   until reboot.
 - **Swarm on the main channel**: fetchers keep blocks others asked for (`shared:n` in `ota status`), and hold their

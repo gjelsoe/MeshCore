@@ -110,7 +110,8 @@ available (stage here, then `ota install`). **`folder`** appears only while a ho
 attached (it shows the link, e.g. `folder: tcp 192.168.4.5`); it streams the firmware straight onto the
 host folder — nothing is staged on this node. That's how you grab an **exact copy of another device's
 firmware** off the mesh (to a `.mota` file) so you can later build a *delta* against firmware you don't
-otherwise have. (`ota get` is an alias.)
+otherwise have. (`ota get` is an alias.) The other device must offer its own firmware for this: run
+`ota config serve all` on it first (`ota config serve delta` afterwards).
 
 > **Host needed for `folder`:** the host must answer the capture requests (`OP_STAT`/`BEGIN`/`WRITE`/`SREAD`/`FIN`,
 > see [the protocol spec §10.2](ota_protocol.md)). The browser push page does not (it only serves), and the
@@ -211,8 +212,8 @@ ota config hops 0               # only exchange OTA with directly-connected node
 ota config push trusted         # let an operator push ONE update to this node by name (see below)
 ota config push off             # ignore such requests (default)
 
-ota config serve delta          # only offer small updates (deltas), never this node's full firmware
-ota config serve all            # also offer this node's own full firmware (default)
+ota config serve delta          # only offer small updates (deltas), never this node's full firmware (default)
+ota config serve all            # also offer this node's own full firmware (about 1 MB on ESP32)
 
 ota config airtime 10           # OTA may use 10 % of this node's airtime budget (`set af`) (default)
 ota config airtime off          # no OTA limit, e.g. during a planned update on its own frequency
@@ -383,7 +384,7 @@ that only contains what changed). You get them by:
 | Turn on auto-download | `ota config autofetch any` |
 | (auto-download never takes a full image of the version the node already runs — use `ota get` for that) | |
 | Turn on auto-install (trusted only) | `ota config autoinstall trusted` |
-| Only offer small updates (deltas), never this node's full firmware | `ota config serve delta` |
+| Also offer this node's own full firmware, e.g. so someone can copy it | `ota config serve all` (default: `delta`) |
 | Limit how much airtime OTA may use (share of the node's duty cycle, `set af`) | `ota config airtime 10` (default; `off` = no OTA limit) |
 | Move a transfer you start to a faster side channel (both nodes) | `ota config fastlane 869.475 125 7 5` (EU) |
 | Send OTA in a region, so repeaters that only pass scoped floods relay it | `ota config region <name>` (`*` = unscoped) — set it on every node that sends or fetches |

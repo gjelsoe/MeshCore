@@ -164,7 +164,7 @@ void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy 
     _prefs->ota_max_hops = 3;            // = OTA_HOP_LIMIT_DEFAULT; older prefs lack it -> stays default
     _prefs->ota_push = 0;                // nudges ignored unless the operator opts in
     memset(_prefs->ota_host_mid, 0, sizeof(_prefs->ota_host_mid));   // binary prefs never hosted
-    _prefs->ota_serve = 0;
+    _prefs->ota_serve = 1;               // deltas only
     memset(_prefs->ota_region, 0, sizeof(_prefs->ota_region));        // binary prefs never had a region
     _prefs->ota_airtime = 10;
     _prefs->ota_fl_khz = 0; _prefs->ota_fl_bw = 0; _prefs->ota_fl_sf = 0; _prefs->ota_fl_cr = 0;
