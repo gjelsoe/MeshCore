@@ -125,7 +125,11 @@ void bootguard_on_boot() {
   if (!run || strcmp(run->label, g_st.next) != 0) {
     // We are not running the trial image: the bootloader already fell back (invalid image) or someone
     // re-flashed over USB. Either way the trial is over.
-    bool back_on_prev = run && strcmp(run->label, g_st.prev) == 0;
+    // A fallback by the bootloader leaves the trial slot selected; a USB flash selects the slot it wrote. The
+    // latter says nothing about the update, so it is not remembered as failed.
+    const esp_partition_t* sel = esp_ota_get_boot_partition();
+    bool reflashed = run && sel && strcmp(run->label, sel->label) == 0;
+    bool back_on_prev = run && !reflashed && strcmp(run->label, g_st.prev) == 0;
     if (back_on_prev) { memcpy(g_st.rej_mid, g_st.mid, 4); g_st.has_rej = 1; }
     finish(back_on_prev ? BG_RB_BOOTLOADER : BG_NONE);
     return;
@@ -183,6 +187,14 @@ bool bootguard_rejected(const uint8_t* mid) {
   return mid && g_st.has_rej && memcmp(mid, g_st.rej_mid, 4) == 0;
 }
 
+bool bootguard_forget() {
+  load();
+  if (!g_st.has_rej) return false;
+  g_st.has_rej = 0;
+  save();
+  return true;
+}
+
 const uint8_t* bootguard_rejected_mid() { load(); return g_st.has_rej ? g_st.rej_mid : nullptr; }
 
 void bootguard_status(char* out, size_t n) {
@@ -210,6 +222,7 @@ bool bootguard_pending() { return false; }
 bool bootguard_confirm() { return false; }
 bool bootguard_rollback() { return false; }
 bool bootguard_rejected(const uint8_t*) { return false; }
+bool bootguard_forget() { return false; }
 const uint8_t* bootguard_rejected_mid() { return nullptr; }
 void bootguard_status(char* out, size_t n) { snprintf(out, n, "boot guard: n/a on this platform"); }
 

@@ -405,6 +405,15 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     } else if (strncmp(rest, "rollback", 8) == 0) {
       if (!bootguard_rollback()) strcpy(reply, "boot guard: rollback not possible (no previous slot)");
       // on success the device restarts and never returns here
+    } else if (strncmp(rest, "clear", 5) == 0) {
+      // forget an update that was rolled back / refused here, so autofetch may take it again
+      bool had = bootguard_forget();
+      uint8_t staged[4];
+      if (ota_failed_install(c, staged)) { c.fetch_store.discard(); had = true; }   // nRF52: the staged copy is the mark
+      if (c.manager.blocked_any()) had = true;
+      c.manager.set_blocked_mid(nullptr);
+      if (had) c.manager.set_autofetch(c.manager.autofetch());                      // ask the known sources again now
+      strcpy(reply, had ? "OK forgotten: autofetch may take that update again" : "nothing to forget");
     } else {
       bootguard_status(reply, 160);
     }

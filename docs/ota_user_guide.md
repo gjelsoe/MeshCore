@@ -321,6 +321,10 @@ Several nodes that download the same update help each other: a node keeps the pa
 `ota status` counts them as `shared:n`. If all your nodes hear each other directly, `ota config hops 0` on each of
 them stops them from repeating every update packet, which roughly halves the airtime (`ota config hops 3` = default).
 
+`[skipped: failed here]` in `ota ls` means that this update was rolled back or refused on this node, so it is not
+downloaded automatically again. This also happens when you put the node back to the old version yourself (`ota boot
+rollback`, or an nRF52 flashed over USB). `ota boot clear` forgets it, and the node may download it again.
+
 To update *this* node to a specific update you can see in `ota ls`: `ota update <mid>` (add `fetch` to only
 download it).
 

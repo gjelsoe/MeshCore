@@ -63,6 +63,7 @@ bool bootguard_pending();                         // a trial is running (new ima
 bool bootguard_confirm();                         // manual confirm; false if nothing pending
 bool bootguard_rollback();                        // manual rollback to the previous slot (restarts on success)
 bool bootguard_rejected(const uint8_t* mid);      // true if `mid` was rolled back before (skip for auto)
+bool bootguard_forget();                          // forget the rolled-back update (`ota boot clear`); false if none
 const uint8_t* bootguard_rejected_mid();          // last rejected manifest id, or nullptr
 void bootguard_status(char* out, size_t n);       // one-line plain-language state for the CLI
 

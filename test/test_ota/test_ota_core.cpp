@@ -3018,6 +3018,17 @@ TEST(OtaBoot, AJustBootedNodeFindsTheUpdateByItself) {
   EXPECT_GE(r.beacons, 1); EXPECT_LE(r.beacons, 3) << "the holders do not all answer every beacon";
 }
 
+// `ota boot clear`: an update marked as failed here is fetched once the mark is gone, without a new beacon.
+TEST(OtaBoot, AForgottenFailureIsFetchedAgain) {
+  BootRig r(false);
+  MotaManifest m; ASSERT_TRUE(mota_parse(SIM_MOTA, SIM_MOTA_LEN, m)); r.n.set_blocked_mid(m.merkle_root);
+  r.run(180000, 20000, 4);
+  EXPECT_EQ(r.n.fetchState(), OtaManager::IDLE);
+  r.n.set_blocked_mid(nullptr); r.n.set_autofetch(r.n.autofetch());
+  r.run(60000, 20000, 0);
+  EXPECT_EQ(r.n.fetchState(), OtaManager::COMPLETE);
+}
+
 TEST(OtaBoot, PeriodicBeaconsAreNotAnswered) {
   BootRig r(true);
   r.run(3600000, 60000, 50);

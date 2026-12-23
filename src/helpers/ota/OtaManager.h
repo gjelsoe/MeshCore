@@ -447,6 +447,7 @@ public:
     _blocked = mid != nullptr; if (mid) for (int i = 0; i < 4; i++) _blocked_mid[i] = mid[i];
   }
   // an update that failed to install here (rolled back / refused by the bootloader): never installed automatically
+  bool blocked_any() const { return _blocked; }
   bool blocked(const uint8_t* mid) const { return _blocked && mid && memcmp(mid, _blocked_mid, 4) == 0; }
   uint32_t airtime_ms() const { return _air_ms; }
 
