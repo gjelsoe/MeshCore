@@ -1177,7 +1177,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   _filter.load(*_fs);   // packet filter rules
 #endif
 
-#if defined(REPORT_ENGINE)
+#if REPORT_ENGINE
   _scriptLoad();                          // report rules + boot message
   _nextBootMsg    = futureMillis(15000);  // boot message once the radio is ready
   _nextScriptEval = futureMillis(60000);  // rules are evaluated every 60 s
@@ -1685,7 +1685,7 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, ClientInfo* sender, char *
     const char* filter_args = (command[6] == ' ') ? command + 7 : "";
     _filter.handleCommand(filter_args, reply, *_fs, sender);
 #endif
-#if defined(REPORT_ENGINE)
+#if REPORT_ENGINE
   } else if (strncmp(command, "report", 6) == 0 && (command[6] == ' ' || command[6] == '\0')) {
     const char* arg = command + 6;
     while (*arg == ' ') arg++;
@@ -1843,7 +1843,7 @@ void MyMesh::loop() {
     checkBattForwarding();
   }
 
-#if defined(REPORT_ENGINE)
+#if REPORT_ENGINE
   if (_nextBootMsg && millisHasNowPassed(_nextBootMsg)) {
     _nextBootMsg = 0;
     _scriptSendBootMessage();

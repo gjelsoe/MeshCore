@@ -13,20 +13,20 @@ The report engine allows a repeater node to automatically send messages to a cha
 Adds a new rule. Rules are evaluated every 60 seconds.
 
 ```
-report add <trigger> /<interval> @<channel> [at:HH:MM] [@scope:<region>] [@zerohop] [message]
+report add <trigger> /<interval> @<channel> [at:HH:MM] [@scope:<region>] [@zerohop] ["message"]
 ```
 
 | Field | Description |
 |---|---|
 | `<trigger>` | What causes the rule to fire — see [Triggers](#triggers) |
-| `/<interval>` | Minimum seconds between sends — minimum is `1800` (30 min) |
+| `/<interval>` | Minimum seconds between sends — `1800` (30 min) to `31536000` (one year) |
 | `@<channel>` | Destination channel — see [Channels](#channels) |
 | `at:HH:MM` | Optional time of day to fire (UTC) — see [Time of Day](#time-of-day) |
-| `@scope:<region>` | Optional region scope name (e.g. `denmark`) |
+| `@scope:<region>` | Optional region scope name (e.g. `denmark`). The region must exist on the node |
 | `@zerohop` | Optional — send to direct neighbors only, no flood — see [Zero-Hop](#zero-hop) |
-| `[message]` | Optional message template — see [Template Tokens](#template-tokens). Defaults to `{value}{unit}` if omitted |
+| `["message"]` | Optional message template in double quotes — see [Template Tokens](#template-tokens). Defaults to `{value}{unit}` if omitted |
 
-The `at:`, `@scope:` and `@zerohop` tokens are optional and can appear in any order after the channel. `at:` may also be placed before the channel.
+The `at:`, `@scope:` and `@zerohop` tokens are optional and can appear in any order after the channel. `at:` may also be placed before the channel. Anything that is not recognised, such as a misspelled option or a message without quotes, is rejected with an error.
 
 ---
 
@@ -54,7 +54,7 @@ Detail output example (`report list d1`):
 
 In compact view: `@h:` = hash channel, `@p:` = first 4 chars of private key + `..`, `@s:` = first 6 chars of scope name, `@zh` = zero-hop.
 
-> **Note:** When connected via serial, full output is shown without paging.
+> **Note:** When connected via serial, full output is shown without paging. Builds with Ethernet always use the paged format.
 
 ---
 
@@ -80,7 +80,7 @@ report clear
 
 ### `report test <n>`
 
-Sends rule `n` immediately, regardless of whether it is enabled, its trigger condition, interval or `at:` time. Only that rule is sent; other rules are not evaluated. The message contains the current measured value. The normal schedule of the rule is not affected. If the sensor used by the rule is missing, an error is returned and nothing is sent. Useful for verifying channel setup and message formatting.
+Sends rule `n` immediately, regardless of whether it is enabled, its trigger condition, interval or `at:` time. Only that rule is sent; other rules are not evaluated. The message contains the current measured value. The normal schedule of the rule is not affected. If there is no valid reading for the rule (sensor missing, battery reads 0 mV, or noise floor not calibrated yet), an error is returned and nothing is sent. Useful for verifying channel setup and message formatting.
 
 ```
 report test 1
@@ -103,7 +103,7 @@ report disable 2
 
 ### Condition triggers
 
-Fire only when the measured value crosses the threshold.
+Fire as long as the measured value is below/above the threshold, at most once per interval. Built-in triggers take whole numbers as thresholds. A rule is skipped while there is no valid reading: a battery reading of 0 mV, a noise floor of 0, or no temperature sensor.
 
 | Trigger | Description | Unit |
 |---|---|---|
@@ -262,7 +262,7 @@ If a region scope is specified, the packet is sent with a transport code matchin
 @scope:sweden
 ```
 
-The scope name must match a region name configured in the node's region map. `@scope:` and `@zerohop` are mutually exclusive — if `@zerohop` is set, scope is ignored.
+The scope name must match a region name configured in the node's region map, otherwise the command is rejected. If the region is removed later, the message is sent with `default_scope`. `@scope:` and `@zerohop` are mutually exclusive — if `@zerohop` is set, scope is ignored.
 
 ---
 
@@ -323,9 +323,9 @@ The old binary format (`/report_rules`, used before the JSON format) is no longe
 | Minimum interval | 1800 seconds (30 minutes) |
 | Rules per list page | 2 (remote CLI) |
 | Remote CLI reply limit | 160 bytes |
-| Message template length | 64 characters |
-| Channel name / key length | 36 characters |
-| Scope name length | 32 characters |
+| Message template length | 63 bytes (letters such as æ, ø and å use 2) |
+| Channel name length | 35 bytes (private key: exactly 32 hex characters) |
+| Scope name length | 31 bytes |
 
 ---
 
@@ -390,7 +390,7 @@ The boot message is sent once after startup (after a 15-second delay to allow th
 report boot set @<channel> [@scope:<region>] [@zerohop] [message]
 ```
 
-If no message is provided, defaults to `"Rebooted"`.
+If no message is provided, defaults to `"Rebooted"`. The options must come before the message if it is written without quotes.
 
 Examples:
 ```
@@ -500,4 +500,4 @@ report batt_fwd off
 | `@hash:name` | Hash channel | Public hashtag channel — `#name` |
 | `@private:hexkey` | Private channel | Key-protected channel (32 hex chars) |
 
-Both channel types support `@scope:`, `@zerohop` and `at:HH:MM`.
+Both channel types support `@scope:` and `@zerohop`. `at:HH:MM` can only be used in rules, not in the boot message.

@@ -1,4 +1,4 @@
-#if defined(REPORT_ENGINE)
+#if REPORT_ENGINE
 // ReportEngine.cpp
 //
 // Implements load/save, CLI parser and evaluation of script rules.
@@ -73,6 +73,23 @@ void MyMesh::_scriptSave() {
 // Forward declaration
 static void _scriptInitChannel(mesh::GroupChannel &ch, ChanType chan_type, const char *chan_name);
 
+// Send zero-hop, or flood with the given region scope (empty = default_scope).
+// If the region no longer exists, default_scope is used, so a stale scope name
+// never turns into an unscoped flood.
+void MyMesh::_scriptSendPacket(mesh::Packet *pkt, bool zero_hop, const char *scope_name) {
+  if (zero_hop) {
+    sendZeroHop(pkt);
+    return;
+  }
+  TransportKey scope = default_scope;
+  if (scope_name[0] != 0) {
+    RegionEntry *region = region_map.findByName(scope_name);
+    TransportKey key;
+    if (region && region_map.getTransportKeysFor(*region, &key, 1) > 0) scope = key;
+  }
+  sendFloodScoped(scope, pkt, 0, _prefs.path_hash_mode + 1);
+}
+
 // Send the boot message once after startup — called from loop() via _nextBootMsg timer
 void MyMesh::_scriptSendBootMessage() {
   if (!_bootConfig.enabled || _bootConfig.chan_name[0] == 0) return;
@@ -112,17 +129,7 @@ void MyMesh::_scriptSendBootMessage() {
   _scriptInitChannel(ch, _bootConfig.chan_type, _bootConfig.chan_name);
   pkt = createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, ch, temp, 5 + content_len);
   if (pkt) {
-    if (_bootConfig.zero_hop) {
-      sendZeroHop(pkt);
-    } else if (_bootConfig.scope_name[0] != 0) {
-      TransportKey scope;
-      memset(scope.key, 0, sizeof(scope.key));
-      RegionEntry *region = region_map.findByName(_bootConfig.scope_name);
-      if (region) region_map.getTransportKeysFor(*region, &scope, 1);
-      sendFloodScoped(scope, pkt, 0, _prefs.path_hash_mode + 1);
-    } else {
-      sendFloodScoped(default_scope, pkt, 0, _prefs.path_hash_mode + 1);
-    }
+    _scriptSendPacket(pkt, _bootConfig.zero_hop, _bootConfig.scope_name);
   }
 }
 
@@ -171,17 +178,7 @@ void MyMesh::_scriptSendMessage(const ScriptRule &rule, const char *text) {
   _scriptInitChannel(ch, rule.chan_type, rule.chan_name);
   pkt = createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, ch, temp, 5 + content_len);
   if (pkt) {
-    if (rule.zero_hop) {
-      sendZeroHop(pkt);
-    } else if (rule.scope_name[0] != 0) {
-      TransportKey scope;
-      memset(scope.key, 0, sizeof(scope.key));
-      RegionEntry *region = region_map.findByName(rule.scope_name);
-      if (region) region_map.getTransportKeysFor(*region, &scope, 1);
-      sendFloodScoped(scope, pkt, 0, _prefs.path_hash_mode + 1);
-    } else {
-      sendFloodScoped(default_scope, pkt, 0, _prefs.path_hash_mode + 1);
-    }
+    _scriptSendPacket(pkt, rule.zero_hop, rule.scope_name);
   }
   MESH_DEBUG_PRINTLN("ScriptEngine: sent '%s'", text);
 }
@@ -307,6 +304,27 @@ static bool _isLppRule(const ScriptRule &r) {
          (r.trigger == TRIGGER_PERIODIC && r.report_var == REPORT_LPP);
 }
 
+// Which reading a rule depends on
+static ScriptReportVar _ruleSource(const ScriptRule &r) {
+  switch (r.trigger) {
+  case TRIGGER_BAT_BELOW:
+  case TRIGGER_BAT_ABOVE:
+    return REPORT_BAT;
+  case TRIGGER_TEMP_BELOW:
+  case TRIGGER_TEMP_ABOVE:
+    return REPORT_TEMP;
+  case TRIGGER_NOISE_BELOW:
+  case TRIGGER_NOISE_ABOVE:
+    return REPORT_NOISE;
+  case TRIGGER_LPP_BELOW:
+  case TRIGGER_LPP_ABOVE:
+    return REPORT_LPP;
+  case TRIGGER_PERIODIC:
+    break;
+  }
+  return r.report_var;
+}
+
 // Parse "lpp.type" or "lppN.type" and advance p past it.
 // Returns nullptr on success, otherwise an error text.
 static const char *_parseLpp(const char *&p, ScriptRule &r) {
@@ -337,13 +355,17 @@ static const char *_parseLpp(const char *&p, ScriptRule &r) {
 //  EVALUATE RULES  (called from loop() every minute)
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#define SCRIPT_MAX_INTERVAL_SECS 31536000L // one year
+
 // An at: rule may fire within this many seconds after HH:MM. Must be longer than the
 // 60 s evaluation period, otherwise loop() latency could make a rule miss its minute.
 #define SCRIPT_AT_WINDOW_SECS 120
 
 // forceIdx >= 0: test mode — send only that rule now (0-based), ignoring its enabled flag,
 // interval, at: time and trigger condition. The battery-forwarding check is skipped.
-void MyMesh::_scriptEvaluate(int forceIdx) {
+// Returns true if at least one rule was sent.
+bool MyMesh::_scriptEvaluate(int forceIdx) {
+  bool any_sent = false;
   uint32_t now = getRTCClock()->getCurrentTime();
   uint16_t bat_mv = board.getBattMilliVolts();
   float temp_f = board.getMCUTemperature(); // NaN if not supported by target
@@ -374,6 +396,22 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
 
       // Enforce minimum interval
       if (r.last_fired != 0 && (now - r.last_fired) + slack < effective_interval) continue;
+    }
+
+    // Skip rules without a valid reading: 0 mV means the board cannot measure its battery,
+    // and a noise floor of 0 means the radio has not been calibrated yet.
+    switch (_ruleSource(r)) {
+    case REPORT_BAT:
+      if (bat_mv == 0) continue;
+      break;
+    case REPORT_TEMP:
+      if (isnan(temp_f)) continue;
+      break;
+    case REPORT_NOISE:
+      if (noise_dbm == 0) continue;
+      break;
+    case REPORT_LPP:
+      break; // checked below, when the sensors are read
     }
 
     // Evaluate trigger
@@ -415,17 +453,15 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
       break;
 
     case TRIGGER_TEMP_BELOW:
-      if (isnan(temp_f)) break;
-      actual_value = (int16_t)temp_f;
+      actual_value = (int16_t)lroundf(temp_f);
       unit = "C";
-      fire = (actual_value < r.trigger_value);
+      fire = (temp_f < (float)r.trigger_value); // compare before rounding
       break;
 
     case TRIGGER_TEMP_ABOVE:
-      if (isnan(temp_f)) break;
-      actual_value = (int16_t)temp_f;
+      actual_value = (int16_t)lroundf(temp_f);
       unit = "C";
-      fire = (actual_value > r.trigger_value);
+      fire = (temp_f > (float)r.trigger_value); // compare before rounding
       break;
 
     case TRIGGER_NOISE_ABOVE:
@@ -448,11 +484,9 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
         fire = true;
         break;
       case REPORT_TEMP:
-        if (!isnan(temp_f)) { // only fire if sensor is available
-          actual_value = (int16_t)temp_f;
-          unit = "C";
-          fire = true;
-        }
+        actual_value = (int16_t)lroundf(temp_f);
+        unit = "C";
+        fire = true;
         break;
       case REPORT_NOISE:
         actual_value = noise_dbm;
@@ -466,10 +500,6 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
       break;
     }
 
-    if (force && isnan(temp_f) &&
-        (r.trigger == TRIGGER_TEMP_BELOW || r.trigger == TRIGGER_TEMP_ABOVE ||
-         (r.trigger == TRIGGER_PERIODIC && r.report_var == REPORT_TEMP)))
-      continue; // no temperature sensor on this target: nothing to report
     if (force) fire = true;
     if (!fire) continue;
 
@@ -509,6 +539,7 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
     *dst = 0;
 
     _scriptSendMessage(r, buf);
+    any_sent = true;
     if (!force) r.last_fired = now; // a test must not shift the normal schedule
     // last_fired is not persisted to SPIFFS on every fire — it resets on reboot.
     // Worst case: one extra message sent after an unexpected reboot, which is acceptable.
@@ -534,6 +565,7 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
       _scriptSendMessage(tmp, msg);
     }
   }
+  return any_sent;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -618,18 +650,6 @@ static const char *_triggerText(const ScriptRule &r, char *buf, size_t size) {
   return buf;
 }
 
-// Find an option token (e.g. "@scope:") that starts a word and is outside the quoted
-// message. Returns a pointer to the token, or nullptr.
-static const char *_findOption(const char *s, const char *tok) {
-  bool quoted = false;
-  char prev = ' ';
-  for (; *s; prev = *s++) {
-    if (*s == '"') quoted = !quoted;
-    if (!quoted && (prev == ' ' || prev == '"') && strncmp(s, tok, strlen(tok)) == 0) return s;
-  }
-  return nullptr;
-}
-
 // Parse "@hash:NAME" or "@private:KEY" and advance p past it.
 // Returns nullptr on success, otherwise an error text.
 static const char *_parseChannel(const char *&p, ChanType &type, char *name, size_t name_size) {
@@ -655,29 +675,6 @@ static const char *_parseChannel(const char *&p, ChanType &type, char *name, siz
   return nullptr;
 }
 
-// Parse the optional @scope:NAME option into dest (left untouched if not present).
-static void _parseScope(const char *s, char *dest, size_t dest_size) {
-  const char *t = _findOption(s, "@scope:");
-  if (!t) return;
-  t += 7;
-  size_t i = 0;
-  while (*t && *t != ' ' && *t != '"' && i < dest_size - 1)
-    dest[i++] = *t++;
-  dest[i] = 0;
-}
-
-// Copy the quoted message into dest. Returns false if there is no quoted message.
-static bool _parseQuoted(const char *s, char *dest, size_t dest_size) {
-  s = strchr(s, '"');
-  if (!s) return false;
-  s++;
-  size_t i = 0;
-  while (*s && *s != '"' && i < dest_size - 1)
-    dest[i++] = *s++;
-  dest[i] = 0;
-  return true;
-}
-
 // Parse exactly "H:MM" / "HH:MM", terminated by space, quote or end of string.
 static bool _parseTime(const char *s, int8_t &hour, int8_t &minute) {
   int v[2] = { 0, 0 };
@@ -696,9 +693,105 @@ static bool _parseTime(const char *s, int8_t &hour, int8_t &minute) {
   return true;
 }
 
+// Parse a whole number within min..max that ends at a space, '/' or end of string.
+static bool _parseInt(const char *&p, long min, long max, long &value) {
+  char *end;
+  value = strtol(p, &end, 10);
+  if (end == p || isspace((unsigned char)*p) || (*end && *end != ' ' && *end != '/')) return false;
+  if (value < min || value > max) return false;
+  p = end;
+  return true;
+}
+
+// Parse a 1-based rule number. Returns the 0-based index, or -1 if it is not a valid rule.
+static int _parseIndex(const char *p, uint8_t count) {
+  long n;
+  while (*p == ' ')
+    p++;
+  return _parseInt(p, 1, count, n) ? (int)n - 1 : -1;
+}
+
+// Everything that may follow the channel in "report add" and "report boot set"
+struct ReportOptions {
+  bool zero_hop = false;
+  char scope_name[32] = "";
+  int8_t at_hour = -1;
+  int8_t at_minute = 0;
+  char message[64] = "";
+};
+
+// Parse options and message. Anything not recognised is an error, so that a typo in an
+// option cannot silently change how a message is sent.
+// is_boot: at: is not allowed, and the message may be written without quotes.
+// Returns false with an error text in reply.
+static bool _parseOptions(const char *p, ReportOptions &opt, bool is_boot, char *reply) {
+  bool have_msg = false;
+  for (;;) {
+    while (*p == ' ')
+      p++;
+    if (*p == 0) return true;
+
+    size_t len = strcspn(p, " \"");
+    if (*p == '"') {
+      const char *end = strchr(++p, '"');
+      if (!end || have_msg) {
+        strcpy(reply, have_msg ? "Err - only one quoted message allowed" : "Err - missing closing quote");
+        return false;
+      }
+      len = end - p;
+      if (len >= sizeof(opt.message)) {
+        snprintf(reply, 160, "Err - message too long (max %d bytes)", (int)sizeof(opt.message) - 1);
+        return false;
+      }
+      memcpy(opt.message, p, len);
+      opt.message[len] = 0;
+      have_msg = true;
+      p = end + 1;
+    } else if (len == 8 && strncmp(p, "@zerohop", 8) == 0) {
+      opt.zero_hop = true;
+      p += len;
+    } else if (strncmp(p, "@scope:", 7) == 0) {
+      if (len == 7 || len - 7 >= sizeof(opt.scope_name)) {
+        strcpy(reply, "Err - invalid scope name");
+        return false;
+      }
+      memcpy(opt.scope_name, p + 7, len - 7);
+      opt.scope_name[len - 7] = 0;
+      p += len;
+    } else if (!is_boot && strncmp(p, "at:", 3) == 0) {
+      if (!_parseTime(p + 3, opt.at_hour, opt.at_minute)) {
+        strcpy(reply, "Err - invalid time, use at:HH:MM (00:00-23:59 UTC)");
+        return false;
+      }
+      p += len;
+    } else if (is_boot && !have_msg && *p != '@' && strncmp(p, "at:", 3) != 0) {
+      // Unquoted boot message: the rest of the line
+      if (strstr(p, " @zerohop") || strstr(p, " @scope:") || strchr(p, '"')) {
+        strcpy(reply, "Err - put the message in quotes");
+        return false;
+      }
+      if (strlen(p) >= sizeof(opt.message)) {
+        snprintf(reply, 160, "Err - message too long (max %d bytes)", (int)sizeof(opt.message) - 1);
+        return false;
+      }
+      strcpy(opt.message, p);
+      return true;
+    } else {
+      snprintf(reply, 160, "Err - unknown option '%.*s' (message must be in quotes)", (int)(len < 40 ? len : 40), p);
+      return false;
+    }
+  }
+}
+
 void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sender) {
   char trig_buf[40]; // scratch buffer for _triggerText()
+#ifdef ETHERNET_ENABLED
+  // Serial and Ethernet both have sender == NULL, so the full list printed directly to
+  // Serial would never reach an Ethernet client. Always use the paged reply instead.
+  bool is_remote = true;
+#else
   bool is_remote = (sender != NULL); // Check if commands are from Serial (ClientInfo = NULL).
+#endif
   while (*arg == ' ')
     arg++; // skip leading spaces
 
@@ -732,8 +825,8 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
 
       // ── Detail view: report list d<n> ──────────────────────────────────────
       if (list_arg[0] == 'd') {
-        int idx = atoi(list_arg + 1) - 1;
-        if (idx < 0 || idx >= (int)_scriptRuleCount) {
+        int idx = _parseIndex(list_arg + 1, _scriptRuleCount);
+        if (idx < 0) {
           snprintf(reply, 160, "Err - invalid index (1..%d)", (int)_scriptRuleCount);
           return;
         }
@@ -753,24 +846,21 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
       //   "1:on report:bat/3600 @h:alertchan at:08:00"
       //   "2:off bat<3400/1800 @p:b8da.."
       // @h: = hash channel, @p: = first 4 chars of private key + ".."
-      int page = list_arg[0] ? atoi(list_arg) : 1;
-      if (page < 1) page = 1;
-
       // Longest compact line is about 70 bytes:
       //   "8:off report:lpp12.presence/86400 @p:b8da.. 23:59 @s:denmar"
       // so 2 rules always fit in the 160 byte reply
       const int RULES_PER_PAGE = 2;
-      int start = (page - 1) * RULES_PER_PAGE;
       int total_pages = ((int)_scriptRuleCount + RULES_PER_PAGE - 1) / RULES_PER_PAGE;
-
-      if (start >= (int)_scriptRuleCount) {
-        snprintf(reply, 160, "Err - page %d of %d", page, total_pages);
+      long page = 1;
+      if (list_arg[0] && !_parseInt(list_arg, 1, total_pages, page)) {
+        snprintf(reply, 160, "Err - invalid page (1..%d)", total_pages);
         return;
       }
+      int start = ((int)page - 1) * RULES_PER_PAGE;
 
       int len = 0;
       // Page header: "p1/2: " to show navigation
-      len += snprintf(reply + len, 160 - len, "p%d/%d:\n", page, total_pages);
+      len += snprintf(reply + len, 160 - len, "p%d/%d:\n", (int)page, total_pages);
 
       int end = start + RULES_PER_PAGE;
       if (end > (int)_scriptRuleCount) end = (int)_scriptRuleCount;
@@ -855,8 +945,8 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
 
   // ── report del <n> ──────────────────────────────────────────────────────────
   if (strncmp(arg, "del ", 4) == 0) {
-    int idx = atoi(arg + 4) - 1; // convert 1-based to 0-based
-    if (idx < 0 || idx >= (int)_scriptRuleCount) {
+    int idx = _parseIndex(arg + 4, _scriptRuleCount);
+    if (idx < 0) {
       snprintf(reply, 160, "Err - invalid index (1..%d)", (int)_scriptRuleCount);
       return;
     }
@@ -865,6 +955,8 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
       _scriptRules[j] = _scriptRules[j + 1];
     }
     _scriptRuleCount--;
+    // All slots are written to the file, so wipe the freed one (it may hold a private key)
+    memset(&_scriptRules[_scriptRuleCount], 0, sizeof(_scriptRules[0]));
     _scriptRulesDirty = true; // deferred save — avoids blocking CLI on nRF52
     snprintf(reply, 160, "OK - rule %d deleted", idx + 1);
     return;
@@ -873,8 +965,8 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
   // ── report enable / disable <n> ─────────────────────────────────────────────
   if (strncmp(arg, "enable ", 7) == 0 || strncmp(arg, "disable ", 8) == 0) {
     bool en = (arg[0] == 'e');
-    int idx = atoi(arg + (en ? 7 : 8)) - 1;
-    if (idx < 0 || idx >= (int)_scriptRuleCount) {
+    int idx = _parseIndex(arg + (en ? 7 : 8), _scriptRuleCount);
+    if (idx < 0) {
       snprintf(reply, 160, "Err - invalid index (1..%d)", (int)_scriptRuleCount);
       return;
     }
@@ -886,27 +978,15 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
 
   // ── report test <n> ─────────────────────────────────────────────────────────
   if (strncmp(arg, "test ", 5) == 0) {
-    int idx = atoi(arg + 5) - 1;
-    if (idx < 0 || idx >= (int)_scriptRuleCount) {
+    int idx = _parseIndex(arg + 5, _scriptRuleCount);
+    if (idx < 0) {
       snprintf(reply, 160, "Err - invalid index (1..%d)", (int)_scriptRuleCount);
       return;
     }
-    const ScriptRule &r = _scriptRules[idx];
-    bool is_temp = r.trigger == TRIGGER_TEMP_BELOW || r.trigger == TRIGGER_TEMP_ABOVE ||
-                   (r.trigger == TRIGGER_PERIODIC && r.report_var == REPORT_TEMP);
-    if (is_temp && isnan(board.getMCUTemperature())) {
-      strcpy(reply, "Err - no temperature sensor, nothing sent");
+    if (!_scriptEvaluate(idx)) {
+      strcpy(reply, "Err - no valid reading for this rule, nothing sent");
       return;
     }
-    if (_isLppRule(r)) {
-      float value;
-      _lppReadSensors(telemetry);
-      if (!_lppFind(telemetry, r.lpp_channel, r.lpp_type, value)) {
-        strcpy(reply, "Err - sensor not found, nothing sent");
-        return;
-      }
-    }
-    _scriptEvaluate(idx);
     snprintf(reply, 160, "OK - rule %d tested", idx + 1);
     return;
   }
@@ -977,10 +1057,16 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
         size_t olen = strlen(ops[k]);
         if (strncmp(p, ops[k], olen) == 0) {
           r.trigger = types[k];
-          r.trigger_value = (int16_t)atoi(p + olen);
           p += olen;
-          while (*p && *p != ' ')
-            p++; // skip past the number
+          // Whole numbers only: mV, degrees C or dBm
+          const long min_val[] = { 1, 1, -200, -200, -200, -200 };
+          const long max_val[] = { 32767, 32767, 200, 200, 0, 0 };
+          long value;
+          if (!_parseInt(p, min_val[k], max_val[k], value)) {
+            snprintf(reply, 160, "Err - invalid threshold, use a whole number %ld..%ld", min_val[k], max_val[k]);
+            return;
+          }
+          r.trigger_value = (int16_t)value;
           found = true;
           break;
         }
@@ -999,20 +1085,23 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
       return;
     }
     p++;
-    r.interval_secs = (uint32_t)atoi(p);
-    if (r.interval_secs < SCRIPT_MIN_INTERVAL_SECS) {
-      snprintf(reply, 160, "Err - interval min %d secs (%d min)", SCRIPT_MIN_INTERVAL_SECS,
-               SCRIPT_MIN_INTERVAL_SECS / 60);
+    long interval;
+    if (!_parseInt(p, SCRIPT_MIN_INTERVAL_SECS, SCRIPT_MAX_INTERVAL_SECS, interval) || *p == '/') {
+      snprintf(reply, 160, "Err - interval must be %ld..%ld secs", (long)SCRIPT_MIN_INTERVAL_SECS,
+               (long)SCRIPT_MAX_INTERVAL_SECS);
       return;
     }
-    while (*p && *p != ' ')
-      p++; // skip past the number
+    r.interval_secs = (uint32_t)interval;
 
     // Options may appear in any order; at: is also accepted before the channel
+    ReportOptions opt;
     while (*p == ' ')
       p++;
-    const char *opts = p;
     if (strncmp(p, "at:", 3) == 0) {
+      if (!_parseTime(p + 3, opt.at_hour, opt.at_minute)) {
+        strcpy(reply, "Err - invalid time, use at:HH:MM (00:00-23:59 UTC)");
+        return;
+      }
       while (*p && *p != ' ')
         p++;
       while (*p == ' ')
@@ -1025,18 +1114,16 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
       strcpy(reply, err);
       return;
     }
-
-    if (_findOption(p, "@zerohop")) r.zero_hop = true;
-    _parseScope(p, r.scope_name, sizeof(r.scope_name));
-
-    const char *at_tok = _findOption(opts, "at:");
-    if (at_tok && !_parseTime(at_tok + 3, r.at_hour, r.at_minute)) {
-      strcpy(reply, "Err - invalid time, use at:HH:MM (00:00-23:59 UTC)");
+    if (!_parseOptions(p, opt, false, reply)) return;
+    if (opt.scope_name[0] && !region_map.findByName(opt.scope_name)) {
+      snprintf(reply, 160, "Err - unknown region '%s'", opt.scope_name);
       return;
     }
-
-    // Optional quoted message template
-    if (!_parseQuoted(p, r.message, sizeof(r.message))) strcpy(r.message, "{value}{unit}");
+    r.zero_hop = opt.zero_hop;
+    r.at_hour = opt.at_hour;
+    r.at_minute = opt.at_minute;
+    strcpy(r.scope_name, opt.scope_name);
+    strcpy(r.message, opt.message[0] ? opt.message : "{value}{unit}");
 
     _scriptRules[_scriptRuleCount++] = r;
     _scriptRulesDirty = true; // deferred save — avoids blocking CLI on nRF52
@@ -1087,21 +1174,15 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
         return;
       }
 
-      if (_findOption(p, "@zerohop")) cfg.zero_hop = true;
-      _parseScope(p, cfg.scope_name, sizeof(cfg.scope_name));
-
-      if (!_parseQuoted(p, cfg.message, sizeof(cfg.message))) {
-        // Unquoted message: skip leading options, the rest is the message
-        while (*p == ' ')
-          p++;
-        while (strncmp(p, "@zerohop", 8) == 0 || strncmp(p, "@scope:", 7) == 0) {
-          while (*p && *p != ' ')
-            p++;
-          while (*p == ' ')
-            p++;
-        }
-        strncpy(cfg.message, *p ? p : "Rebooted", sizeof(cfg.message) - 1);
+      ReportOptions opt;
+      if (!_parseOptions(p, opt, true, reply)) return;
+      if (opt.scope_name[0] && !region_map.findByName(opt.scope_name)) {
+        snprintf(reply, 160, "Err - unknown region '%s'", opt.scope_name);
+        return;
       }
+      cfg.zero_hop = opt.zero_hop;
+      strcpy(cfg.scope_name, opt.scope_name);
+      strcpy(cfg.message, opt.message[0] ? opt.message : "Rebooted");
 
       cfg.enabled = true;
       _bootConfig = cfg;
