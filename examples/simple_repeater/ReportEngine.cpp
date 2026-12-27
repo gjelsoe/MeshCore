@@ -14,6 +14,7 @@
 
 #include "MyMesh.h"
 
+#include <CayenneLPP.h>
 #include <ctype.h>
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -25,7 +26,6 @@ void MyMesh::_scriptLoad() {
   memset(&_bootConfig, 0, sizeof(_bootConfig));
   _scriptRuleCount = 0;
 
-  // Try JSON format first (current format)
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   File f = _fs->open(SCRIPT_RULES_FILE_JSON, FILE_O_READ);
 #elif defined(RP2040_PLATFORM)
@@ -33,40 +33,18 @@ void MyMesh::_scriptLoad() {
 #else
   File f = _fs->open(SCRIPT_RULES_FILE_JSON);
 #endif
-  if (f) {
-    ScriptRulesSerializer ser(_scriptRuleCount, _scriptRules, _bootConfig, _batt_fwd_report);
-    bool ok = ser.loadSerial(f);
-    f.close();
-    if (!ok) {
-      // Unreadable or old-format rule data: never keep a rule count without the rules
-      memset(_scriptRules, 0, sizeof(_scriptRules));
-      _scriptRuleCount = 0;
-    }
-    if (_scriptRuleCount > MAX_SCRIPT_RULES) _scriptRuleCount = MAX_SCRIPT_RULES;
-    MESH_DEBUG_PRINTLN("ScriptEngine: loaded %d rules (JSON)", (int)_scriptRuleCount);
-    return;
-  }
+  if (!f) return;
 
-  // Fall back to binary format (migration from old format)
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  File fb = _fs->open(SCRIPT_RULES_FILE, FILE_O_READ);
-#elif defined(RP2040_PLATFORM)
-  File fb = _fs->open(SCRIPT_RULES_FILE, "r");
-#else
-  File fb = _fs->open(SCRIPT_RULES_FILE);
-#endif
-  if (!fb) return;
-
-  static ScriptRulesFile hdr;
-  if (fb.read((uint8_t *)&hdr, sizeof(hdr)) == sizeof(hdr) &&
-      hdr.version == 1) { // only migrate binary files written before JSON format
-    if (hdr.count > MAX_SCRIPT_RULES) hdr.count = MAX_SCRIPT_RULES;
-    memcpy(_scriptRules, hdr.rules, hdr.count * sizeof(ScriptRule));
-    _scriptRuleCount = hdr.count;
-    MESH_DEBUG_PRINTLN("ScriptEngine: loaded %d rules (binary, migrating)", (int)_scriptRuleCount);
-    _scriptRulesDirty = true; // trigger resave in JSON format
+  ScriptRulesSerializer ser(_scriptRuleCount, _scriptRules, _bootConfig, _batt_fwd_report);
+  bool ok = ser.loadSerial(f);
+  f.close();
+  if (!ok) {
+    // Unreadable rule data: never keep a rule count without the rules
+    memset(_scriptRules, 0, sizeof(_scriptRules));
+    _scriptRuleCount = 0;
   }
-  fb.close();
+  if (_scriptRuleCount > MAX_SCRIPT_RULES) _scriptRuleCount = MAX_SCRIPT_RULES;
+  MESH_DEBUG_PRINTLN("ScriptEngine: loaded %d rules", (int)_scriptRuleCount);
 }
 
 void MyMesh::_scriptSave() {
@@ -86,8 +64,6 @@ void MyMesh::_scriptSave() {
   ScriptRulesSerializer ser(_scriptRuleCount, _scriptRules, _bootConfig, _batt_fwd_report);
   ser.saveSerial(f);
   f.close();
-  // Remove old binary file if present (one-time migration cleanup)
-  if (_fs->exists(SCRIPT_RULES_FILE)) _fs->remove(SCRIPT_RULES_FILE);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -211,6 +187,153 @@ void MyMesh::_scriptSendMessage(const ScriptRule &rule, const char *text) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+//  ATTACHED SENSORS (CayenneLPP)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Sizes, multipliers and signs must match the CayenneLPP library that writes the buffer.
+// Types without a name (multi-value types) cannot be used in rules, but their size is
+// needed to step past them.
+struct LppTypeInfo {
+  uint8_t type;
+  const char *name; // CLI name, nullptr = not usable in rules
+  const char *unit;
+  uint8_t size;
+  uint16_t mult;
+  bool is_signed;
+  uint8_t decimals;
+};
+
+static const LppTypeInfo LPP_TYPES[] = {
+  { LPP_DIGITAL_INPUT, "din", "", 1, 1, false, 0 },
+  { LPP_DIGITAL_OUTPUT, "dout", "", 1, 1, false, 0 },
+  { LPP_ANALOG_INPUT, "ain", "", 2, 100, true, 2 },
+  { LPP_ANALOG_OUTPUT, "aout", "", 2, 100, true, 2 },
+  { LPP_GENERIC_SENSOR, "gen", "", 4, 1, false, 0 },
+  { LPP_LUMINOSITY, "lux", "lux", 2, 1, false, 0 },
+  { LPP_PRESENCE, "presence", "", 1, 1, false, 0 },
+  { LPP_TEMPERATURE, "temp", "C", 2, 10, true, 1 },
+  { LPP_RELATIVE_HUMIDITY, "hum", "%", 1, 2, false, 1 },
+  { LPP_BAROMETRIC_PRESSURE, "pres", "hPa", 2, 10, false, 1 },
+  { LPP_VOLTAGE, "volt", "V", 2, 100, true, 2 },
+  { LPP_CURRENT, "curr", "A", 2, 1000, true, 3 },
+  { LPP_FREQUENCY, "freq", "Hz", 4, 1, false, 0 },
+  { LPP_PERCENTAGE, "pct", "%", 1, 1, false, 0 },
+  { LPP_ALTITUDE, "alt", "m", 2, 1, true, 0 },
+  { LPP_CONCENTRATION, "conc", "ppm", 2, 1, false, 0 },
+  { LPP_POWER, "power", "W", 2, 1, false, 0 },
+  { LPP_DISTANCE, "dist", "m", 4, 1000, false, 3 },
+  { LPP_ENERGY, "energy", "kWh", 4, 1000, false, 3 },
+  { LPP_DIRECTION, "dir", "deg", 2, 1, false, 0 },
+  { LPP_SWITCH, "switch", "", 1, 1, false, 0 },
+  { LPP_UNIXTIME, nullptr, "", 4, 1, false, 0 },
+  { LPP_ACCELEROMETER, nullptr, "", 6, 1, true, 0 },
+  { LPP_GYROMETER, nullptr, "", 6, 1, true, 0 },
+  { LPP_COLOUR, nullptr, "", 3, 1, false, 0 },
+  { LPP_GPS, nullptr, "", 9, 1, true, 0 },
+};
+
+static const LppTypeInfo *_lppInfo(uint8_t type) {
+  for (const LppTypeInfo &t : LPP_TYPES)
+    if (t.type == type) return &t;
+  return nullptr;
+}
+
+// Read battery and all attached sensors into lpp (same order as a telemetry request).
+static void _lppReadSensors(CayenneLPP &lpp) {
+  lpp.reset();
+  lpp.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
+  sensors.querySensors(0xFF, lpp);
+  float mcu_temp = board.getMCUTemperature();
+  if (!isnan(mcu_temp)) lpp.addTemperature(TELEM_CHANNEL_SELF, mcu_temp);
+}
+
+// Step to the next single-value reading. Start with pos = 0. Returns false at the end.
+static bool _lppNext(CayenneLPP &lpp, uint8_t &pos, uint8_t &channel, const LppTypeInfo *&info, float &value) {
+  const uint8_t *buf = lpp.getBuffer();
+  int size = lpp.getSize();
+  while (pos + 2 < size) {
+    channel = buf[pos];
+    info = _lppInfo(buf[pos + 1]);
+    if (!info || pos + 2 + info->size > size) return false; // unknown size: cannot continue
+    const uint8_t *data = &buf[pos + 2];
+    pos += 2 + info->size;
+    if (!info->name) continue;
+
+    uint32_t raw = 0;
+    for (uint8_t i = 0; i < info->size; i++)
+      raw = (raw << 8) | data[i];
+    if (info->is_signed) {
+      value = (float)(int16_t)raw / info->mult; // all signed single-value types are 2 bytes
+    } else {
+      value = (float)raw / info->mult;
+    }
+    return true;
+  }
+  return false;
+}
+
+// Find a reading. channel 0 matches the first reading of the given type.
+static bool _lppFind(CayenneLPP &lpp, uint8_t channel, uint8_t type, float &value) {
+  uint8_t pos = 0, ch;
+  const LppTypeInfo *info;
+  while (_lppNext(lpp, pos, ch, info, value)) {
+    if (info->type == type && (channel == 0 || channel == ch)) return true;
+  }
+  return false;
+}
+
+// Print a float without %f, which is not available in printf on all targets.
+static void _formatFloat(char *buf, size_t size, float value, uint8_t decimals) {
+  uint32_t scale = 1;
+  for (uint8_t i = 0; i < decimals; i++)
+    scale *= 10;
+  float mag = fabsf(value);
+  uint32_t whole = (uint32_t)mag;
+  uint32_t frac = (uint32_t)((mag - whole) * scale + 0.5f);
+  if (frac >= scale) {
+    whole++;
+    frac -= scale;
+  }
+  const char *sign = (value < 0 && (whole || frac)) ? "-" : "";
+  if (decimals == 0) {
+    snprintf(buf, size, "%s%lu", sign, (unsigned long)whole);
+  } else {
+    snprintf(buf, size, "%s%lu.%0*lu", sign, (unsigned long)whole, (int)decimals, (unsigned long)frac);
+  }
+}
+
+static bool _isLppRule(const ScriptRule &r) {
+  return r.trigger == TRIGGER_LPP_BELOW || r.trigger == TRIGGER_LPP_ABOVE ||
+         (r.trigger == TRIGGER_PERIODIC && r.report_var == REPORT_LPP);
+}
+
+// Parse "lpp.type" or "lppN.type" and advance p past it.
+// Returns nullptr on success, otherwise an error text.
+static const char *_parseLpp(const char *&p, ScriptRule &r) {
+  p += 3; // skip "lpp"
+  int channel = 0;
+  if (isdigit((unsigned char)*p)) {
+    while (isdigit((unsigned char)*p) && channel <= 255)
+      channel = channel * 10 + (*p++ - '0');
+    if (channel < 1 || channel > 255) return "Err - sensor channel must be 1-255";
+  }
+  if (*p != '.') return "Err - expected lpp.type or lppN.type, see: report sensors";
+  p++;
+  size_t len = 0;
+  while (isalpha((unsigned char)p[len]))
+    len++;
+  for (const LppTypeInfo &t : LPP_TYPES) {
+    if (t.name && strlen(t.name) == len && strncmp(p, t.name, len) == 0) {
+      r.lpp_channel = (uint8_t)channel;
+      r.lpp_type = t.type;
+      p += len;
+      return nullptr;
+    }
+  }
+  return "Err - unknown sensor type, see: report sensors";
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 //  EVALUATE RULES  (called from loop() every minute)
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -225,6 +348,8 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
   uint16_t bat_mv = board.getBattMilliVolts();
   float temp_f = board.getMCUTemperature(); // NaN if not supported by target
   int16_t noise_dbm = (int16_t)_radio->getNoiseFloor();
+
+  bool lpp_read = false; // attached sensors are only read if a due rule needs them
 
   for (uint8_t i = 0; i < _scriptRuleCount; i++) {
     if (forceIdx >= 0 && i != (uint8_t)forceIdx) continue;
@@ -255,8 +380,28 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
     bool fire = false;
     int16_t actual_value = 0;
     const char *unit = "";
+    float lpp_value = 0;
+    const LppTypeInfo *lpp_info = nullptr;
+
+    if (_isLppRule(r)) {
+      if (!lpp_read) {
+        _lppReadSensors(telemetry); // shared buffer, every user refills it before use
+        lpp_read = true;
+      }
+      lpp_info = _lppInfo(r.lpp_type);
+      if (!lpp_info || !_lppFind(telemetry, r.lpp_channel, r.lpp_type, lpp_value)) continue; // sensor missing
+      unit = lpp_info->unit;
+    }
 
     switch (r.trigger) {
+    case TRIGGER_LPP_BELOW:
+      fire = (lpp_value < r.lpp_value);
+      break;
+
+    case TRIGGER_LPP_ABOVE:
+      fire = (lpp_value > r.lpp_value);
+      break;
+
     case TRIGGER_BAT_BELOW:
       actual_value = (int16_t)bat_mv;
       unit = "mV";
@@ -314,6 +459,9 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
         unit = "dBm";
         fire = true;
         break;
+      case REPORT_LPP:
+        fire = true;
+        break;
       }
       break;
     }
@@ -328,7 +476,11 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
     // Build message — replace {value} and {unit} in the template
     const char *tmpl = r.message[0] ? r.message : "{value}{unit}";
     char val_str[16];
-    snprintf(val_str, sizeof(val_str), "%d", (int)actual_value);
+    if (lpp_info) {
+      _formatFloat(val_str, sizeof(val_str), lpp_value, lpp_info->decimals);
+    } else {
+      snprintf(val_str, sizeof(val_str), "%d", (int)actual_value);
+    }
 
     // Manual template substitution without dynamic allocation
     char buf[128];
@@ -398,6 +550,9 @@ void MyMesh::_scriptEvaluate(int forceIdx) {
 //   report add report:bat   /3600 @hash:Chan   "Battery: {value}{unit}"
 //   report add report:temp  /1800 @hash:Chan   "Temp: {value}{unit}"
 //   report add report:noise /7200 @hash:Chan   "Noise floor: {value}{unit}"
+//   report add report:lpp2.hum /3600 @hash:Chan "Humidity: {value}{unit}"
+//   report add lpp3.volt<11.5  /1800 @hash:Chan "Solar low: {value}{unit}"
+//   report sensors            (readings available to lpp rules)
 //   report list
 //   report del <idx>          (1-based index)
 //   report clear
@@ -419,8 +574,13 @@ static const char *_triggerName(ScriptTriggerType t, ScriptReportVar rv) {
     return "noise>";
   case TRIGGER_NOISE_BELOW:
     return "noise<";
+  case TRIGGER_LPP_BELOW:
+  case TRIGGER_LPP_ABOVE:
+    return "lpp"; // formatted by _triggerText()
   case TRIGGER_PERIODIC:
     switch (rv) {
+    case REPORT_LPP:
+      return "report:lpp"; // formatted by _triggerText()
     case REPORT_BAT:
       return "report:bat";
     case REPORT_TEMP:
@@ -432,10 +592,25 @@ static const char *_triggerName(ScriptTriggerType t, ScriptReportVar rv) {
   return "?";
 }
 
-// Trigger as entered on the CLI: "bat<3400", "noise>-90" or "report:bat"
+// Trigger as entered on the CLI: "bat<3400", "lpp2.hum>80.5" or "report:bat"
 static const char *_triggerText(const ScriptRule &r, char *buf, size_t size) {
   const char *name = _triggerName(r.trigger, r.report_var);
-  if (r.trigger == TRIGGER_PERIODIC) {
+  if (_isLppRule(r)) {
+    const LppTypeInfo *info = _lppInfo(r.lpp_type);
+    char ch[4] = "";
+    if (r.lpp_channel) snprintf(ch, sizeof(ch), "%u", (unsigned)r.lpp_channel);
+    char limit[16] = "";
+    if (r.trigger != TRIGGER_PERIODIC) {
+      limit[0] = r.trigger == TRIGGER_LPP_BELOW ? '<' : '>';
+      _formatFloat(limit + 1, sizeof(limit) - 1, r.lpp_value, 3);
+      // Trim trailing zeros: "11.500" -> "11.5", "40.000" -> "40"
+      char *e = limit + strlen(limit) - 1;
+      while (*e == '0')
+        *e-- = 0;
+      if (*e == '.') *e = 0;
+    }
+    snprintf(buf, size, "%s%s.%s%s", name, ch, info && info->name ? info->name : "?", limit);
+  } else if (r.trigger == TRIGGER_PERIODIC) {
     snprintf(buf, size, "%s", name);
   } else {
     snprintf(buf, size, "%s%d", name, (int)r.trigger_value);
@@ -522,7 +697,7 @@ static bool _parseTime(const char *s, int8_t &hour, int8_t &minute) {
 }
 
 void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sender) {
-  char trig_buf[16]; // scratch buffer for _triggerText()
+  char trig_buf[40]; // scratch buffer for _triggerText()
   bool is_remote = (sender != NULL); // Check if commands are from Serial (ClientInfo = NULL).
   while (*arg == ' ')
     arg++; // skip leading spaces
@@ -581,10 +756,10 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
       int page = list_arg[0] ? atoi(list_arg) : 1;
       if (page < 1) page = 1;
 
-      // Determine reports per page by fitting into 150 bytes
-      // Worst compact line: "8:off report:noise/86400 at:23:59 @p:b8da.. @s:world" = ~55 bytes
-      // 150 / 57 = 2 reports per page safe minimum, use 3 as target
-      const int RULES_PER_PAGE = 3;
+      // Longest compact line is about 70 bytes:
+      //   "8:off report:lpp12.presence/86400 @p:b8da.. 23:59 @s:denmar"
+      // so 2 rules always fit in the 160 byte reply
+      const int RULES_PER_PAGE = 2;
       int start = (page - 1) * RULES_PER_PAGE;
       int total_pages = ((int)_scriptRuleCount + RULES_PER_PAGE - 1) / RULES_PER_PAGE;
 
@@ -630,6 +805,43 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
       }
       return;
     }
+  }
+
+  // ── report sensors [page] ───────────────────────────────────────────────────
+  // Lists every reading that can be used in a rule, as <channel>:<type>=<value><unit>
+  if (strncmp(arg, "sensors", 7) == 0 && (arg[7] == 0 || arg[7] == ' ')) {
+    const int PAGE_CHARS = 130; // leaves room for the "more" line
+    int want = atoi(arg + 7);
+    if (want < 1) want = 1;
+    _lppReadSensors(telemetry);
+
+    uint8_t pos = 0, ch;
+    const LppTypeInfo *info;
+    float value;
+    int page = 1, len = 0;
+    bool more = false;
+    reply[0] = 0;
+    while (_lppNext(telemetry, pos, ch, info, value)) {
+      char val[16], item[40];
+      _formatFloat(val, sizeof(val), value, info->decimals);
+      int n = snprintf(item, sizeof(item), "%u:%s=%s%s ", (unsigned)ch, info->name, val, info->unit);
+      if (len + n > PAGE_CHARS) {
+        if (page == want) {
+          more = true;
+          break;
+        }
+        page++;
+        len = 0;
+      }
+      if (page == want) strcpy(reply + len, item);
+      len += n;
+    }
+    if (reply[0] == 0) {
+      strcpy(reply, "Err - no more sensors");
+    } else if (more) {
+      snprintf(reply + len, 160 - len, "\nmore: report sensors %d", page + 1);
+    }
+    return;
   }
 
   // ── report clear ────────────────────────────────────────────────────────────
@@ -686,6 +898,14 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
       strcpy(reply, "Err - no temperature sensor, nothing sent");
       return;
     }
+    if (_isLppRule(r)) {
+      float value;
+      _lppReadSensors(telemetry);
+      if (!_lppFind(telemetry, r.lpp_channel, r.lpp_type, value)) {
+        strcpy(reply, "Err - sensor not found, nothing sent");
+        return;
+      }
+    }
     _scriptEvaluate(idx);
     snprintf(reply, 160, "OK - rule %d tested", idx + 1);
     return;
@@ -718,10 +938,35 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
       } else if (strncmp(p, "noise", 5) == 0) {
         r.report_var = REPORT_NOISE;
         p += 5;
+      } else if (strncmp(p, "lpp", 3) == 0) {
+        r.report_var = REPORT_LPP;
+        const char *err = _parseLpp(p, r);
+        if (err) {
+          strcpy(reply, err);
+          return;
+        }
       } else {
-        strcpy(reply, "Err - unknown report var (bat/temp/noise)");
+        strcpy(reply, "Err - unknown report var (bat/temp/noise/lppN.type)");
         return;
       }
+    } else if (strncmp(p, "lpp", 3) == 0) {
+      const char *err = _parseLpp(p, r);
+      if (err) {
+        strcpy(reply, err);
+        return;
+      }
+      if (*p != '<' && *p != '>') {
+        strcpy(reply, "Err - expected < or > after sensor type");
+        return;
+      }
+      r.trigger = (*p++ == '<') ? TRIGGER_LPP_BELOW : TRIGGER_LPP_ABOVE;
+      char *num_end;
+      r.lpp_value = (float)strtod(p, &num_end);
+      if (num_end == p || !(*num_end == ' ' || *num_end == '/') || !(fabsf(r.lpp_value) < 1e9f)) {
+        strcpy(reply, "Err - invalid threshold, e.g. lpp2.hum>80.5");
+        return;
+      }
+      p = num_end;
     } else {
       // Detect variable and operator
       const char *ops[] = { "bat<", "bat>", "temp<", "temp>", "noise>", "noise<" };
@@ -741,7 +986,7 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
         }
       }
       if (!found) {
-        strcpy(reply, "Err - unknown trigger (bat<, bat>, temp<, temp>, noise>, noise<, report:X)");
+        strcpy(reply, "Err - unknown trigger (bat<, bat>, temp<, temp>, noise>, noise<, lppN.type, report:X)");
         return;
       }
     }
@@ -891,6 +1136,6 @@ void MyMesh::scriptHandleCommand(const char *arg, char *reply, ClientInfo *sende
     }
     return;
   }
-    strcpy(reply, "Err - usage: report <add|list|del|clear|test|enable|disable|boot|batt_fwd>");
+    strcpy(reply, "Err - usage: report <add|list|del|clear|test|enable|disable|sensors|boot|batt_fwd>");
 }
 #endif

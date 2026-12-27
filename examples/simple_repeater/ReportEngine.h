@@ -9,9 +9,7 @@
 // ── Limits ────────────────────────────────────────────────────────────────────
 #define MAX_SCRIPT_RULES         8
 #define SCRIPT_MIN_INTERVAL_SECS 1800 // 30 min absolute minimum
-#define SCRIPT_RULES_FILE        "/report_rules"
 #define SCRIPT_RULES_FILE_JSON   "/report_rules.json"
-#define SCRIPT_ENGINE_VERSION    2 // binary format version — used for migration only
 
 // ── Trigger types ─────────────────────────────────────────────────────────────
 enum ScriptTriggerType : uint8_t {
@@ -21,7 +19,9 @@ enum ScriptTriggerType : uint8_t {
   TRIGGER_TEMP_ABOVE = 3,  // temp>XX    (°C, int16)
   TRIGGER_NOISE_ABOVE = 4, // noise>XX   (dBm, int16 — typically negative)
   TRIGGER_NOISE_BELOW = 5, // noise<XX   (dBm, int16 — typically negative)
-  TRIGGER_PERIODIC = 6,    // report:bat / report:temp / report:noise
+  TRIGGER_PERIODIC = 6,    // report:bat / report:temp / report:noise / report:lppN.type
+  TRIGGER_LPP_BELOW = 7,   // lppN.type<X (attached sensor, decimal threshold)
+  TRIGGER_LPP_ABOVE = 8,   // lppN.type>X (attached sensor, decimal threshold)
 };
 
 // What is reported when trigger is TRIGGER_PERIODIC
@@ -29,6 +29,7 @@ enum ScriptReportVar : uint8_t {
   REPORT_BAT = 0,
   REPORT_TEMP = 1,
   REPORT_NOISE = 2,
+  REPORT_LPP = 3, // attached sensor, see lpp_channel / lpp_type
 };
 
 // ── Channel type ──────────────────────────────────────────────────────────────
@@ -51,6 +52,9 @@ struct ScriptRule {
   bool zero_hop;              // if true, send via sendZeroHop (neighbors only, no flood)
   int8_t at_hour;             // -1 = not set, 0-23 = fire at this hour (UTC)
   int8_t at_minute;           // 0-59, only used when at_hour != -1
+  uint8_t lpp_channel;        // CayenneLPP channel, 0 = first channel with a matching type
+  uint8_t lpp_type;           // CayenneLPP data type (LPP_TEMPERATURE, ...)
+  float lpp_value;            // threshold for TRIGGER_LPP_BELOW / TRIGGER_LPP_ABOVE
   uint32_t last_fired;        // RTC timestamp of last send (0 = never)
 };
 
@@ -62,13 +66,6 @@ struct BootConfig {
   char chan_name[36]; // channel name (hash) or key (private, 32 hex chars)
   char scope_name[32];
   char message[64];
-};
-
-// ── Persistent file header (binary — migration only) ──────────────────────────
-struct ScriptRulesFile {
-  uint8_t version;
-  uint8_t count;
-  ScriptRule rules[MAX_SCRIPT_RULES];
 };
 
 // ── JSON serializer for a single rule ─────────────────────────────────────────
@@ -90,6 +87,9 @@ public:
     def("zh", rule.zero_hop);
     def("ath", rule.at_hour);
     def("atm", rule.at_minute);
+    def("lch", rule.lpp_channel);
+    def("lty", rule.lpp_type);
+    def("lval", rule.lpp_value);
     // last_fired intentionally omitted — reset on reboot
   }
 };

@@ -4,8 +4,6 @@ The report engine allows a repeater node to automatically send messages to a cha
 
 > **Note:** The node name is automatically prepended to all outgoing messages — e.g. `DK-REP-01: 3742mV`. No template token is needed for this.
 
-> **Migration:** If an existing binary rule file is found at boot, it is automatically migrated to JSON format and the binary file is deleted. No manual action required.
-
 ---
 
 ## Command Reference
@@ -34,7 +32,7 @@ The `at:`, `@scope:` and `@zerohop` tokens are optional and can appear in any or
 
 ### `report list`
 
-Lists rules in a compact paged format. Due to the 160-byte remote CLI limit, a maximum of 3 rules are shown per page.
+Lists rules in a compact paged format. Due to the 160-byte remote CLI limit, a maximum of 2 rules are shown per page.
 
 ```
 report list          — page 1
@@ -42,12 +40,11 @@ report list 2        — page 2
 report list d<n>     — full detail for rule n
 ```
 
-Compact output example (3 rules per page):
+Compact output example (2 rules per page):
 ```
 p1/2:
 1:on report:bat/3600 @h:alertchan
 2:off bat<3400/1800 @p:b8da.. 08:00 @s:denmar
-3:on report:noise/86400 @h:test9 @zh
 ```
 
 Detail output example (`report list d1`):
@@ -83,7 +80,7 @@ report clear
 
 ### `report test <n>`
 
-Sends rule `n` immediately, regardless of whether it is enabled, its trigger condition, interval or `at:` time. Only that rule is sent; other rules are not evaluated. The message contains the current measured value. The normal schedule of the rule is not affected. If the target has no temperature sensor, a temperature rule returns an error and sends nothing. Useful for verifying channel setup and message formatting.
+Sends rule `n` immediately, regardless of whether it is enabled, its trigger condition, interval or `at:` time. Only that rule is sent; other rules are not evaluated. The message contains the current measured value. The normal schedule of the rule is not affected. If the sensor used by the rule is missing, an error is returned and nothing is sent. Useful for verifying channel setup and message formatting.
 
 ```
 report test 1
@@ -143,6 +140,64 @@ report:bat      send battery voltage every interval
 report:temp     send temperature every interval
 report:noise    send noise floor every interval
 ```
+
+---
+
+## Attached Sensors
+
+Any sensor that the node includes in its telemetry (CayenneLPP) can be used in rules, both as a condition and as a periodic report.
+
+### `report sensors [page]`
+
+Lists the current readings, as `<channel>:<type>=<value><unit>`:
+
+```
+report sensors
+  →  1:volt=3.90V 2:temp=21.5C 2:hum=48.5% 3:volt=11.40V 3:curr=0.120A 1:temp=31.0C
+```
+
+Long lists are split into pages; the last line shows the command for the next page.
+
+### Using a sensor in a rule
+
+| Trigger | Description |
+|---|---|
+| `report:lpp<n>.<type>` | Report the reading every interval |
+| `lpp<n>.<type><X` | Reading below threshold |
+| `lpp<n>.<type>>X` | Reading above threshold |
+
+`<n>` is the channel shown by `report sensors`. Leave it out (`lpp.hum`) to use the first sensor that has the given type. Thresholds may have decimals.
+
+```
+report add report:lpp2.hum /3600 @hash:alertchan "Humidity: {value}{unit}"
+report add lpp3.volt<11.5 /1800 @hash:alertchan "Solar battery low: {value}{unit}"
+report add lpp.pres<980 /3600 @hash:alertchan "Low pressure: {value}{unit}"
+```
+
+| Type | Reading | Unit | Resolution |
+|---|---|---|---|
+| `temp` | Temperature | C | 0.1 |
+| `hum` | Relative humidity | % | 0.5 |
+| `pres` | Barometric pressure | hPa | 0.1 |
+| `volt` | Voltage | V | 0.01 |
+| `curr` | Current | A | 0.001 |
+| `power` | Power | W | 1 |
+| `energy` | Energy | kWh | 0.001 |
+| `lux` | Luminosity | lux | 1 |
+| `dist` | Distance | m | 0.001 |
+| `alt` | Altitude | m | 1 |
+| `conc` | Concentration | ppm | 1 |
+| `pct` | Percentage | % | 1 |
+| `dir` | Direction | deg | 1 |
+| `freq` | Frequency | Hz | 1 |
+| `ain` / `aout` | Analog input / output | — | 0.01 |
+| `din` / `dout` | Digital input / output | — | 1 |
+| `presence` / `switch` | Presence / switch (0 or 1) | — | 1 |
+| `gen` | Generic sensor | — | 1 |
+
+GPS, accelerometer, gyrometer, colour and time readings cannot be used in rules.
+
+> **Note:** Channel numbers are assigned in the order sensors are detected at boot. If a sensor is added, removed or fails, the numbers of the others may change. Check `report sensors` after changing hardware. If a rule's sensor is missing, the rule sends nothing.
 
 ---
 
@@ -231,8 +286,8 @@ The message field supports the following tokens, which are replaced at send time
 
 | Token | Replaced with | Example |
 |---|---|---|
-| `{value}` | The measured value as an integer | `3742` or `-103` |
-| `{unit}` | The unit for the measured value | `mV`, `C`, or `dBm` |
+| `{value}` | The measured value (integer, or with decimals for attached sensors) | `3742`, `-103` or `48.5` |
+| `{unit}` | The unit for the measured value | `mV`, `C`, `dBm`, or the unit of the attached sensor |
 
 The node name is always prepended automatically — there is no `{node}` token.
 
@@ -256,7 +311,7 @@ Rules, the boot message and the `batt_fwd` setting are all stored in one JSON fi
 
 If the file cannot be read (for example after a format change), all rules are dropped and must be added again; the boot message is restored if it could be read.
 
-If a binary rule file from an older version is found at boot (`/report_rules`), it is automatically migrated to JSON format and the binary file is deleted.
+The old binary format (`/report_rules`, used before the JSON format) is no longer supported. Such a file is ignored, and the rules must be added again.
 
 ---
 
@@ -266,7 +321,7 @@ If a binary rule file from an older version is found at boot (`/report_rules`), 
 |---|---|
 | Maximum rules | 8 |
 | Minimum interval | 1800 seconds (30 minutes) |
-| Rules per list page | 3 (remote CLI) |
+| Rules per list page | 2 (remote CLI) |
 | Remote CLI reply limit | 160 bytes |
 | Message template length | 64 characters |
 | Channel name / key length | 36 characters |
