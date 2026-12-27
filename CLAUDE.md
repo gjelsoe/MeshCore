@@ -175,6 +175,8 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
 - Bootloader marker: `release` (offset 18, was reserved) = `-motaX.Y.Z` of the tag as `X<<8|Y<<4|Z`, 0 = unknown (all
   before mota3.2.4). `ota_bl_older()` compares it when `bl_version` is the same.
 - Bootloader journal from mota3.2.4: magic `MJN2`, written last, one word per step (nRF52840 nWRITE = 2). `MJNL` is ignored.
+- ESP32 boot guard: an update that reset before the core marked it valid (slot state ABORTED) counts as failed. It looked
+  like a USB flash, so a repeated nudge or autofetch could install it again.
 
 ## Changes 2026-12-23 (host-tested only)
 

@@ -103,13 +103,15 @@ const FAKE_SERIAL = () => {
     const mid = () => sim.desc.mid.map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
     let h;
     if ((h = /^ota host ([0-9A-F]{8})$/.exec(line))) {
+      if (!sim.hostLost) { sim.hostLost = true; return; }          // the first one gets lost: the page must send it again
       sim.hostCmd = h[1];
       sendText(`  -> OK importing mid=${h[1]} (${sim.desc.total} B) from the folder; \`ota host\` shows progress\r\n`);
       setTimeout(hostCopy, 20); return;
     }
     if (line === 'ota host') {
       sim.hostPolls = (sim.hostPolls || 0) + 1;
-      sendText(sim.hostState === 'serving' ? `  -> host: serving mid=${mid()} (${sim.desc.blocks} blocks)\r\n`
+      sendText(!sim.hostState ? '  -> host: not hosting. `ota host <mid8>` keeps a .mota from the folder\r\n'      // the command was lost
+        : sim.hostState === 'serving' ? `  -> host: serving mid=${mid()} (${sim.desc.blocks} blocks)\r\n`
         : `  -> host: importing mid=${mid()} ${sim.hostCopied || 0}/${sim.desc.total} B from the folder — keep it connected\r\n`);
       return;
     }
@@ -233,6 +235,13 @@ async function secondPage(ctx) {
   const want = fs.readFileSync(path.join(D, 'mt_seq.mota'));
   for (const c of sim.chunks) assert(Buffer.from(c.data).equals(want.subarray(c.off, c.off + c.data.length)), 'READ at ' + c.off);
   assert(/1 of 1 blocks/.test(await page.textContent('#progtext')), 'progress counts the served package');
+  // asked again after the fetch: it keeps the setup hint, says the node may have it already
+  await page.evaluate(() => { window.__cfg.fetchAt = -1; });
+  await page.click('details summary'); await page.fill('#retry', '10'); await page.fill('#tries', '1');
+  await page.selectOption('#compress', 'crle'); await build(); await page.click('#nudge');
+  await page.waitForFunction(() => document.querySelector('#stopnudge').disabled, null, { timeout: 20000 });
+  assert(/ota key \/ ota config push\)\. Blocks were read earlier/.test(await page.textContent('#log')));
+  assert(/No response/.test(await page.textContent('#ttable')));
   console.log('ok    a new package while serving: switched with one click, requests name the served one');
   assert.deepStrictEqual(errors, []);
 }

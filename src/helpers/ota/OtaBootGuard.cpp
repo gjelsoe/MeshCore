@@ -129,6 +129,12 @@ void bootguard_on_boot() {
     // latter says nothing about the update, so it is not remembered as failed.
     const esp_partition_t* sel = esp_ota_get_boot_partition();
     bool reflashed = run && sel && strcmp(run->label, sel->label) == 0;
+    // Except when the new image reset before the core marked it valid: the bootloader then marks its slot aborted, and
+    // the IDF skips such a slot when it names the boot partition. A USB flash rewrites those marks.
+    const esp_partition_t* next = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, g_st.next);
+    esp_ota_img_states_t st;
+    if (next && esp_ota_get_state_partition(next, &st) == ESP_OK
+        && (st == ESP_OTA_IMG_ABORTED || st == ESP_OTA_IMG_INVALID)) reflashed = false;
     bool back_on_prev = run && !reflashed && strcmp(run->label, g_st.prev) == 0;
     if (back_on_prev) { memcpy(g_st.rej_mid, g_st.mid, 4); g_st.has_rej = 1; }
     finish(back_on_prev ? BG_RB_BOOTLOADER : BG_NONE);

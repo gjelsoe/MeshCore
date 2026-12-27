@@ -186,7 +186,7 @@ them. You can change the numbers under <i>Retry settings</i>.</p>
   <tr><td>All requests sent</td><td>Several nodes on the list: the mesh is downloading the update. Check
     <code>ota status</code> on each node to see how far it is.</td></tr>
   <tr><td>Not sent by the repeater</td><td>The USB node never confirmed the request. Check the USB connection.</td></tr>
-  <tr><td>No response</td><td>All attempts were used and nothing started. See <i>If something does not work</i>.</td></tr>
+  <tr><td>No response</td><td>All attempts were used and nothing started. Normal if the node already has the update. See <i>If something does not work</i>.</td></tr>
 </table>
 <p>Before a node downloads anything, it checks that the update is signed by a key it trusts and that it fits its
 hardware and current firmware. If not, it simply ignores the request. A wrong update is never installed.</p>

@@ -4559,10 +4559,14 @@ window.MOTA_WORKER_SRC = "/* detools-js 0.1.0; MIT; adapted for Uint8Array and b
     if (!checked && !consoleQ.length && quiet()) { const line = nudger.poll(Date.now()); if (line) writeLine(line); }
     renderTargets();
     if (nudger.finished(Date.now())) {
-      log(nudger.fetching ? 'The mesh is fetching the update. Keep this page open until the nodes have it.'
+      const lost = nudger.t.filter((t) => !t.confirmed).length, seen = nudger.fetching && nudger.stopOnFetch;
+      log(!seen && lost === nudger.t.length ? 'The USB node confirmed none of the requests. Check the USB connection.'
+        : nudger.fetching ? 'The mesh is fetching the update. Keep this page open until the nodes have it.'
           + (nudger.stopOnFetch ? '' : ' All requests are sent; this page cannot see which nodes fetch, so check `ota status` on each node.')
-        : served.size ? 'All requests are sent. Blocks of this update were read before them; check `ota status` on the node to see if it already has it.'
-        : 'Stopped sending requests: no node started fetching. Check the setup on the node (ota key / ota config push).', nudger.fetching ? 'ok' : 'err');
+        : 'Stopped sending requests: no node started fetching. Check the setup on the node (ota key / ota config push).'
+          + (served.size ? ' Blocks were read earlier, so it may also have the update already: see `ota status` on it.' : ''),
+        seen || (nudger.fetching && lost < nudger.t.length) ? 'ok' : 'err');
+      if (!seen && lost && lost < nudger.t.length) log(`The USB node did not confirm the requests for ${lost} of the nodes: they were probably not sent. Check the USB connection and send them again.`, 'err');
       stopNudging();
     }
   }
