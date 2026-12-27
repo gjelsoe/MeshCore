@@ -174,7 +174,7 @@ automatically.)
 After it reboots, run `ota status` to confirm the new version.
 
 > **nRF52 repeater or sensor: updating the bootloader.** With the current MeshCore bootloader (`ota self`
-> shows `bootloader 0.9.2 heltec_t096 …` and `codecs=0x34`) a repeater or sensor can also receive a new
+> shows `bootloader 0.9.2 heltec_t096 …`, or `0.9.2-mota3.2.4` from that release on, and `codecs=0x34`) a repeater or sensor can also receive a new
 > bootloader over the air. Build the package in the push page from the bootloader's `.hex` or `update-*.uf2`;
 > it must be signed by a key the node trusts. The node downloads it like any update (`ota ls` shows it as
 > `bootloader [your board]`) but never installs it by itself, also not with `autoinstall trusted` or an install

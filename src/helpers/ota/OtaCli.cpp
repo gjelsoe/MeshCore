@@ -439,10 +439,13 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     // max delta = room between the apply workspace end and the staging ceiling (low 86016 B, high 188416 B)
     const uint32_t top = mota_nrf52_stage_top(), ws = mota_nrf52_app_base() + MOTA_NRF52_INPLACE_MEMORY;
     if (bl.present && bl.board[0])   // a marker with version + board (bootloaders that install bootloader images)
-      n += snprintf(reply + n, 160 - n, " | bootloader %u.%u.%u %s", (unsigned)(bl.bl_version >> 16) & 0xFF,
-                    (unsigned)(bl.bl_version >> 8) & 0xFF, (unsigned)bl.bl_version & 0xFF, bl.board);
-    if (bl.present) snprintf(reply + n, 160 - n, "%s: apply OK (abi=%u codecs=0x%x%s) max delta %uB",
-                             bl.board[0] ? "" : " | bootloader", bl.apply_abi, bl.codec_mask,
+    {
+      // terse: with a release number and a long board name this just fits the 160-byte reply
+      char v[OTA_BL_VERSION_STR];
+      n += snprintf(reply + n, 160 - n, " | bootloader %s %s", ota_bl_version_str(bl, v), bl.board);
+    }
+    if (bl.present) snprintf(reply + n, 160 - n, "%s abi=%u codecs=0x%x%s, max delta %uB",
+                             bl.board[0] ? ":" : " | bootloader: apply OK", bl.apply_abi, bl.codec_mask,
                              bl.foreign ? ", other OTAFIX fork: plain deltas only"
                              : (bl.features & MOTA_BL_FEAT_JOURNAL) ? ", power-safe" : ", NOT power-safe",
                              (unsigned)(top > ws ? top - ws : 0));

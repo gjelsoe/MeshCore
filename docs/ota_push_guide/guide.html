@@ -81,8 +81,8 @@ computer can be disconnected.</p>
     V4); for nRF52 boards (such as RAK4631 or Heltec T096) <code>firmware.hex</code>, or the <code>.uf2</code> or DFU
     <code>.zip</code> file the build makes (they all hold the same firmware). The standard release files from the
     MeshCore website are not OTA builds and cannot be used.</li>
-  <li><b>Recommended: the firmware that is on the node today</b> (the file you flashed it with last time). With it,
-    the page sends only the difference, which is many times smaller and much faster over LoRa.</li>
+  <li><b>The firmware that is on the node today</b> (the file you flashed it with last time). The
+    page sends only the difference, which is many times smaller and much faster over LoRa.</li>
   <li><b>A signing key</b>: your personal "signature" that the nodes trust. The page can create one for you.</li>
   <li><b>nRF52 nodes only: the MeshCore OTA bootloader.</b> An nRF52 node (RAK4631, Heltec T096, …) installs the
     update through its bootloader, so it needs the OTAFIX bootloader with MeshCore OTA support. On the node,
@@ -114,8 +114,9 @@ details, or with the command <code>get public.key</code> on the node.</p>
 <ol>
   <li><b>New firmware</b>: choose the new OTA firmware file (for nRF52, the <code>.hex</code>, <code>.uf2</code> or
     <code>.zip</code> from the build).</li>
-  <li><b>Firmware installed on the node</b>: choose the firmware file the node runs today. Leave it empty only if
-    you don't have it; the page then sends the complete firmware, which takes much longer.</li>
+  <li><b>Firmware installed on the node</b>: choose the firmware file the node runs today. It is needed:
+    an nRF52 node can only install a small update, and a complete ESP32 firmware is too large to send from the page
+    (a node serves at most 512 blocks). Don't have the file? Then update that node once by USB.</li>
   <li><b>Delta type</b> and <b>Compression</b>: leave both on <i>Automatic</i>. Set Compression to <i>Off</i> only
     for ESP32 nodes that still run an older OTA firmware without LZMA support, and for nRF52 nodes whose
     bootloader cannot unpack LZMA (<code>ota self</code> on the node shows neither <code>codecs=0x14</code> nor <code>0x34</code>).</li>
@@ -123,7 +124,8 @@ details, or with the command <code>get public.key</code> on the node.</p>
     <code>mota_signing.key</code> (private, keep it safe) and <code>mota_signing.key.pub</code> (public). Next time,
     click <i>Load key file</i> and choose your <code>.key</code> file. Always use the same key, since the nodes
     trust that one.</li>
-  <li>Click <b>Build package</b>. After a few seconds a summary appears.</li>
+  <li>Click <b>Build package</b>. After a few seconds a summary appears. If you change a file, a setting or the key
+    afterwards, build again.</li>
 </ol>
 <div class="keep"><h3>Reading the summary</h3>
 <table>
@@ -170,14 +172,20 @@ With <code>autoinstall off</code> it downloads and verifies the update, then kee
 that node shows <code>install held (autoinstall off)</code>. Run <code>ota install</code> on the node (for example
 via remote admin) when you want it installed.</div>
 <p>The request is a small message sent through the mesh. Because a message can be lost, the page repeats it (by
-default every 2 minutes, up to 5 times) until it sees the update being fetched. You can change this under
-<i>Retry settings</i>.</p>
+default every 2 minutes, up to 5 times). With one node on the list it stops as soon as it sees the update being fetched. With several nodes it
+cannot see which one is fetching, so every node gets all its requests; a node that already has the update ignores
+them. You can change the numbers under <i>Retry settings</i>.</p>
 <table>
   <thead><tr><th style="width:28%">State</th><th>Meaning</th></tr></thead>
   <tr><td>Queued</td><td>Waiting for its turn to be sent.</td></tr>
   <tr><td>Waiting for repeater</td><td>Sent to the USB node; waiting for it to confirm.</td></tr>
   <tr><td>Waiting to re-send</td><td>Sent; the page will repeat it if nothing happens.</td></tr>
-  <tr><td>Fetching</td><td>The mesh is downloading the update. The page stops repeating the request.</td></tr>
+  <tr><td>Fetching</td><td>One node on the list: the mesh is downloading the update and the page stops repeating the
+    request.</td></tr>
+  <tr><td>Waiting for the node</td><td>The last request is sent; the node still has time to start.</td></tr>
+  <tr><td>All requests sent</td><td>Several nodes on the list: the mesh is downloading the update. Check
+    <code>ota status</code> on each node to see how far it is.</td></tr>
+  <tr><td>Not sent by the repeater</td><td>The USB node never confirmed the request. Check the USB connection.</td></tr>
   <tr><td>No response</td><td>All attempts were used and nothing started. See <i>If something does not work</i>.</td></tr>
 </table>
 <p>Before a node downloads anything, it checks that the update is signed by a key it trusts and that it fits its
@@ -202,8 +210,8 @@ computer.</p>
   <li>It must trust your signing key too: run <code>ota key add &lt;your signing public key&gt;</code> on the USB
     node once. (<code>ota config push trusted</code> and <code>ota config autoinstall trusted</code> are only needed
     on the nodes being updated.)</li>
-  <li>Room for one update at a time. Small updates fit; a complete ESP32 firmware is too large to hand over, so
-    send that with <i>Send update request</i>.</li>
+  <li>Room for one update at a time. Small updates fit; a complete ESP32 firmware is too large (at most
+    512 blocks).</li>
 </ul></div>
 <p>Good to know: the USB node keeps the update after a restart and goes on serving it. It repeats the update
 requests up to 5 times, 2 minutes apart, and waits while a node is downloading. If the USB node itself receives an
@@ -244,7 +252,9 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
 <h2>Good to know</h2>
 <ul>
   <li><b>Small updates are fast, full ones are slow.</b> A typical release-to-release update for a Heltec V4 is
-    around 60 blocks with a small update, against more than 1,100 blocks for the full firmware.</li>
+    around 60 blocks with a small update, against more than 1,100 blocks for the full firmware. The page cannot send
+    the full one. If you really need it: update one ESP32 node by USB and run <code>ota config serve all</code> on it;
+    it then offers its own complete firmware to nodes of the same kind.</li>
   <li><b>Interruptions are fine.</b> If the page stops serving, or the node being updated is switched off, the
     download continues from where it stopped when both are back. If it does not restart by itself, send the
     update request again.</li>
@@ -267,7 +277,7 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
   <li><b>Bootloader updates (nRF52 repeater or sensor).</b> Choose the bootloader's <code>.hex</code> or
     <code>update-*.uf2</code> as <i>New firmware</i> and leave the installed firmware empty; the summary then
     says <i>Bootloader (nRF52)</i> with the board and SoftDevice. It must be signed. Only nodes whose bootloader can
-    install bootloaders fetch it (<code>ota self</code> shows <code>bootloader 0.9.2 &lt;board&gt;</code> and
+    install bootloaders fetch it (<code>ota self</code> shows <code>bootloader 0.9.2-mota3.2.4 &lt;board&gt;</code>, without the <code>-mota…</code> part on older ones, and
     <code>codecs=0x34</code>), and they never install it by themselves: after the download, run
     <code>ota install</code> on the node (remote admin is fine). Try it on a node you can reach by USB first.</li>
   <li><b>Keep your private key safe.</b> Anyone with your <code>.key</code> file can sign updates your nodes will
@@ -282,7 +292,16 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
   <tr><td>Node not in the port list</td><td>Check the USB cable (some are charge-only) and close other programs
     that use the port, such as a serial monitor or the flasher.</td></tr>
   <tr><td>Send update request is greyed out</td><td>You need a signed package (a signing key in step 1), a
-    connected node, and <i>Start serving</i> clicked.</td></tr>
+    connected node, and <i>Start serving</i> clicked. If you built a new package while serving, click <i>Serve the new
+    package</i> first.</td></tr>
+  <tr><td>Start serving is greyed out</td><td>You need a connected node and a package of at most 512 blocks. The note
+    under <i>Build package</i> tells when it is too large: choose the firmware installed on the node to build a small
+    update.</td></tr>
+  <tr><td>"nRF52 nodes cannot install a full firmware over the mesh"</td><td>Also choose the firmware that is installed
+    on the node now, and build again.</td></tr>
+  <tr><td>Yellow note: "another build target"</td><td>The two files are for different kinds of firmware, for example a
+    repeater and a room server. The node would ignore the request. Choose the matching file, or change the firmware
+    type once by USB.</td></tr>
   <tr><td>State: No response</td><td>On the target node, check that <code>ota key add</code> uses your current
     public key and that <code>ota config push trusted</code> is set. Check that the public key in step 3 is right
     and that the node can be reached through the mesh.</td></tr>
@@ -294,16 +313,16 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
     than the node runs. Compare <code>this fw …</code> from <code>ota</code> on the node with the summary, and
     build again from the right file. <code>ota status</code> shows <code>refused:</code> and the reason.</td></tr>
   <tr><td>Yellow note: "Larger than the normal nRF52 staging area"</td><td>The update is bigger than a
-    companion can store (86,016 B). A repeater or sensor whose bootloader supports high staging can still
-    install it, up to 188,416 B: <code>ota</code> on that node shows <code>bl:apply+resume+high</code>. If the
+    companion can store (86,016 B, or 81,920 B on boards with SoftDevice 7). A repeater or sensor whose bootloader supports high staging can still
+    install it, up to 188,416 B (184,320 B with SoftDevice 7): <code>ota</code> on that node shows <code>bl:apply+resume+high</code>. If the
     note says no node can install it, update in two steps via a version in between, or once over USB or
     Bluetooth. The node itself says "update too large to install here" if it cannot.</td></tr>
   <tr><td>Hand-over: "not signed by a trusted key"</td><td>Run <code>ota key add &lt;your signing public
     key&gt;</code> on the <b>USB node</b>, then click <i>Hand over to the USB node</i> again.</td></tr>
   <tr><td>Hand-over: "cannot host updates"</td><td>The USB node's firmware is too old for hand-over. Update it, or
     use <i>Send update request</i> and keep the page open.</td></tr>
-  <tr><td>Hand-over: "too large to serve"</td><td>The update is too big to hand over (e.g. a complete ESP32
-    firmware). Build a small update from the installed firmware, or use <i>Send update request</i>.</td></tr>
+  <tr><td>Hand-over: "too large to serve"</td><td>The update is too big to hand over (more than 512
+    blocks). Build a small update from the installed firmware.</td></tr>
   <tr><td>Download is very slow, or <code>ota</code> shows <code>air:used up</code></td><td>The node has used its
     airtime share for updates and waits for it to refill; the download continues by itself. To speed up a planned
     update, run <code>ota config airtime off</code> on the USB node and the nodes being updated (and turn it back
@@ -346,7 +365,7 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
   <li>New OTA firmware file and the firmware the node runs today are at hand.</li>
   <li>Signing key loaded; the package is built and the summary looks right.</li>
   <li>USB node connected and serving.</li>
-  <li>Node public keys entered, request sent, state shows <i>Fetching</i>.</li>
+  <li>Node public keys entered, request sent, state shows <i>Fetching</i> (one node) or <i>All requests sent</i> (several).</li>
   <li>Page kept open until <code>ota status</code> on the node shows the update is installed (or run
     <code>ota install</code> if it says <i>install held</i>), or the update was handed over to the USB node and the
     page said you can disconnect.</li>

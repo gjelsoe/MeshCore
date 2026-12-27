@@ -86,7 +86,8 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-
       An nRF52 OTAFIX bootloader (<code>*_bootloader-*.hex</code> or <code>update-*.uf2</code>) becomes a bootloader update for repeaters and sensors.</p>
     <label for="base">Firmware installed on the node <span class="hint">(optional, makes a small delta)</span></label>
     <input id="base" type="file" accept=".bin,.hex,.uf2,.zip">
-    <p class="hint">Must be the exact image running on the node. Leave empty to send the full image. Automatic delta type: <code>.hex</code> / <code>.uf2</code> / <code>.zip</code> = nRF52 in-place, <code>.bin</code> = ESP32 sequential.</p>
+    <p class="hint">Must be the exact image running on the node. Always needed for nRF52. Without it an ESP32 package holds the full image, which is
+      normally too large to serve from here (at most 512 blocks). Automatic delta type: <code>.hex</code> / <code>.uf2</code> / <code>.zip</code> = nRF52 in-place, <code>.bin</code> = ESP32 sequential.</p>
     <div class="row">
       <div>
         <label for="ptype">Delta type</label>
@@ -134,6 +135,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-
       <button id="serve" disabled>Start serving</button>
       <button id="disconnect" class="secondary" disabled>Disconnect</button>
     </div>
+    <p id="servenote" class="msg warn" hidden></p>
     <div class="bar" title="Share of the package's blocks the mesh has read from this page"><div id="progress"></div></div>
     <p id="progtext" class="hint">No blocks served yet.</p>
     <p id="stats" class="hint"></p>

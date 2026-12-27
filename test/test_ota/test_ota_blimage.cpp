@@ -17,13 +17,13 @@ void put16(uint8_t* p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8)
 void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 
 std::vector<uint8_t> region(const char* board = "heltec_t096", uint16_t sd = 0x0611, uint16_t codecs = 0x34,
-                            uint8_t features = 0x07, uint32_t blv = 0x000902) {
+                            uint8_t features = 0x07, uint32_t blv = 0x000902, uint16_t release = 0) {
   std::vector<uint8_t> r(MOTA_BL_IMAGE_SIZE, 0xFF);
   put32(&r[0], 0x20040000u); put32(&r[4], 0x000FCADDu);   // stack top, reset handler (thumb) in the region
   for (uint32_t i = 8; i < 0x400; i++) r[i] = (uint8_t)(i * 7);
   uint8_t* m = &r[MARK];
   memcpy(m, "MOTABLDR", 8); put16(m + 8, 3); put16(m + 10, codecs); m[12] = features; m[13] = m[14] = m[15] = 0;
-  put16(m + 16, sd); put16(m + 18, 0); put32(m + 20, blv);
+  put16(m + 16, sd); put16(m + 18, release); put32(m + 20, blv);
   memset(m + 24, 0, 24); strncpy((char*)m + 24, board, 24);
   return r;
 }
@@ -150,6 +150,23 @@ TEST(OtaBlImage, OlderBootloaderOnlyWhenForced) {
   EXPECT_EQ(ota_bl_image_check(other.m, run, running.data(), nullptr, true), BLI_OTHER_BOARD);
   Pkg unknown(region("heltec_t096", 0x0611, 0x34, 0x07, 0));           // no version in the marker: cannot tell
   EXPECT_EQ(ota_bl_image_check(unknown.m, run, running.data()), BLI_OK);
+}
+
+TEST(OtaBlImage, ReleaseDecidesWhenTheVersionIsTheSame) {
+  auto running = region("heltec_t096", 0x0611, 0x34, 0x07, 0x000902, 0x0324);
+  OtaBlCaps run = ota_bl_caps_parse(running.data(), (uint32_t)running.size());
+  EXPECT_EQ(run.release, 0x0324);
+  char s[OTA_BL_VERSION_STR];
+  EXPECT_STREQ(ota_bl_version_str(run, s), "0.9.2-mota3.2.4");
+  auto check = [&](uint32_t v, uint16_t rel) {
+    Pkg p(region("heltec_t096", 0x0611, 0x34, 0x07, v, rel));
+    return ota_bl_image_check(p.m, run, running.data());
+  };
+  EXPECT_EQ(check(0x000902, 0x0323), BLI_OLDER);
+  EXPECT_EQ(check(0x000902, 0x0330), BLI_OK);
+  EXPECT_EQ(check(0x000903, 0x0310), BLI_OK);              // the version goes first
+  EXPECT_EQ(check(0x000901, 0x0400), BLI_OLDER);
+  EXPECT_EQ(check(0x000902, 0), BLI_OK);                   // before mota3.2.4 / no tag: cannot tell
 }
 
 TEST(OtaBlImage, RunningBootloaderMustInstallImages) {

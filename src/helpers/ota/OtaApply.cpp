@@ -497,8 +497,9 @@ static bool apply_bootloader_nrf52(const uint8_t* buf, uint32_t len, const MotaM
   if (v != BLI_OK) { snprintf(msg, OTA_APPLY_MSG_MAX, "refused: %s", ota_bl_verdict_text(v)); return false; }
   st.slot_ok = true;
   if (!approve_staged(m, msg)) return false;
-  snprintf(msg, OTA_APPLY_MSG_MAX, "bootloader %u.%u.%u for %s verified (signer trusted); rebooting — it replaces itself, then this fw starts again",
-           (unsigned)(img.bl_version >> 16) & 0xFF, (unsigned)(img.bl_version >> 8) & 0xFF, (unsigned)img.bl_version & 0xFF, img.board);
+  char ver[OTA_BL_VERSION_STR];
+  snprintf(msg, OTA_APPLY_MSG_MAX, "bootloader %s for %s verified (signer trusted); rebooting — it replaces itself, then this fw starts again",
+           ota_bl_version_str(img, ver), img.board);
   return true;
 }
 

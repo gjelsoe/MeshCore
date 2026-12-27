@@ -115,9 +115,8 @@ python3 tools/mota/web/build.py                                # -> mota_push.ht
 node tools/mota/web/test/core.test.js <fixtures>              # .mota bytes vs motatool, parsers, nudger, handover
 node tools/mota/web/test/page.test.js <fixtures>              # Playwright E2E against a simulated node
 ```
-Fixtures dir: `esp_old.bin esp_new.bin nrf_old.bin nrf_new.bin nrf_old.hex nrf_new.hex key.hex` plus motatool
-references `mt_full.mota`, `mt_seq.mota` (**`--compress crle`** — the byte-identity test selects CRLE),
-`mt_ip.mota`. motatool writes format 2, so make the references with `motalib.py` + detools 0.53. The tests write `js_*.mota` / `page_lzma.mota` there for cross-checks with `motalib.py verify`.
+Make the fixtures dir with `python3 tools/mota/web/test/make_fixtures.py <fixtures>` (motalib.py + detools 0.53: motatool
+writes format 2). The tests write `js_*.mota` / `page_lzma.mota` there for cross-checks with `motalib.py verify`.
 
 Practice used on this branch: for each fix, add a test that fails on the old code (mutation check),
 and say which parts were only syntax-checked (ESP32/nRF52 glue can't be compiled without the platforms).
@@ -161,6 +160,20 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   is judged again after a resume and after `ota key add|rm` (`refreshTrust()`, at the tick: needs stack).
   `set_meta_size()` is asked before `begin()`. While an approved install waits for its reboot the store is locked.
 - Train and serve windows are start + duration (a signed deadline looked valid again after 25 to 50 quiet days).
+
+## Push page + bootloader review 2026-12-27 (host-tested only)
+
+- Page: `pkg` (built from the form) and `live` (what the USB node serves) are separate; requests, hand-over and progress
+  use `live`. A changed input or key drops `pkg`; inputs are locked during a build.
+- `SeederCore` refuses a READ until its list was DESCRIBEd: after a switch the node may still ask for the old package.
+- `Nudger`: a payload READ only says that some node fetches, so it stops early only with one target. It finishes when
+  the last request had its `retryMs`.
+- A node serves folder / hosted motas of at most 512 blocks (`OTA_PROOFGEN_SCRATCH`), so no full ESP32 image from the page.
+  nRF52 has no full installs at all. The page says so instead of building or serving them.
+- `WireParser`: "MS" in console text is only a request when a valid op follows; lines are decoded as UTF-8.
+- Bootloader marker: `release` (offset 18, was reserved) = `-motaX.Y.Z` of the tag as `X<<8|Y<<4|Z`, 0 = unknown (all
+  before mota3.2.4). `ota_bl_older()` compares it when `bl_version` is the same.
+- Bootloader journal from mota3.2.4: magic `MJN2`, written last, one word per step (nRF52840 nWRITE = 2). `MJNL` is ignored.
 
 ## Changes 2026-12-23 (host-tested only)
 

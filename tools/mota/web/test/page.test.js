@@ -2,14 +2,16 @@
 //   node tools/mota/web/test/page.test.js <fixture-dir>
 // The fake node speaks the device side of MotaSeederProto.h (COUNT, DESCRIBE, READ ...) after it sees
 // `ota folder on`, and answers `ota nudge` like OtaCli.cpp. Checks: the page's download is byte-identical to
-// motatool's .mota, every seeder reply is correct, the nudge line is well-formed and confirmed, and nudging
-// stops once payload blocks are fetched.
+// motatool's .mota, every seeder reply is correct, the nudge line is well-formed and confirmed. A second page checks
+// what can go wrong around it: packages nobody can install or serve, a new package or key while serving, a node that
+// refuses to serve. Make the fixture dir with test/make_fixtures.py.
 'use strict';
 const path = require('path'), fs = require('fs'), assert = require('assert');
 const { chromium } = require('playwright');
 const D = process.argv[2], PAGE = 'file://' + path.join(__dirname, '..', 'mota_push.html');
 
 const FAKE_SERIAL = () => {
+  const cfg = window.__cfg = { garble: true, loseFirst: true, fetchAt: 3, refuse: false };   // changed by the second page
   const sim = window.__sim = { rx: [], lines: [], replies: [], problems: [], nudges: [], requests: 0 };
   sim.say = (t) => sendText(t);                              // a console line from the node
   let ctrl; const readable = new ReadableStream({ start(c) { ctrl = c; } });
@@ -116,7 +118,8 @@ const FAKE_SERIAL = () => {
       sendText(`  -> OK this node nudges ${h[1]} (${h[2] ? 'fetch' : 'fetch+install'}) up to 5 times, 120s apart, once it is hosting\r\n`);
       return;
     }
-    if (line === 'ota folder on' && !sim.garbledOnce) {          // stray bytes in the node's input garble the first one
+    if (line === 'ota folder on' && cfg.refuse) { sim.refused = (sim.refused || 0) + 1; sendText('ota folder on\r\n  -> Unknown command\r\n'); return; }
+    if (line === 'ota folder on' && cfg.garble && !sim.garbledOnce) {          // stray bytes in the node's input garble the first one
       sim.garbledOnce = true; sim.folderOn = (sim.folderOn || 0) + 1;
       sendText('\u0007ota folder on\r\n  -> Unknown command\r\n'); return;
     }
@@ -125,14 +128,114 @@ const FAKE_SERIAL = () => {
     if (m) {
       sim.nudges.push(line);
       // the first nudge gets "lost" (no echo) to exercise the confirmation retry; later ones are confirmed
-      if (sim.nudges.length > 1) sendText(`  -> OK nudged ${m[1]} -> mid=${m[2]} (${m[3] ? 'fetch' : 'fetch+install'}). It acts only if ...\r\n`);
-      if (sim.nudges.length === 3) setTimeout(() => fetchBlocks(3), 200);   // the target starts fetching
+      if (sim.nudges.length > 1 || !cfg.loseFirst) sendText(`  -> OK nudged ${m[1]} -> mid=${m[2]} (${m[3] ? 'fetch' : 'fetch+install'}). It acts only if ...\r\n`);
+      if (sim.nudges.length === cfg.fetchAt) setTimeout(() => fetchBlocks(3), 200);   // the target starts fetching
     }
   }
   const writable = new WritableStream({ write(chunk) { sim.rx.push(...chunk); onBytes(chunk); } });
   const port = { readable, writable, open: async () => {}, close: async () => {}, getInfo: () => ({}) };
   Object.defineProperty(navigator, 'serial', { value: { requestPort: async () => port, addEventListener() {} } });
 };
+
+async function secondPage(ctx) {
+  const page = await ctx.newPage(), errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(FAKE_SERIAL);
+  await page.goto(PAGE);
+  await page.evaluate(() => { Object.assign(window.__cfg, { garble: false, loseFirst: false, fetchAt: 1, refuse: true }); });
+  const key = fs.readFileSync(path.join(D, 'key.hex'), 'utf8').trim(), key2 = '22'.repeat(32);
+  const choose = async (fw, base) => {
+    await page.setInputFiles('#fw', path.join(D, fw));
+    await page.setInputFiles('#base', base ? path.join(D, base) : []);
+  };
+  const build = async () => {
+    await page.click('#build');
+    await page.waitForFunction(() => !document.querySelector('#fw').disabled && !document.querySelector('#buildmsg').hidden, null, { timeout: 120000 });
+    return page.textContent('#buildmsg');
+  };
+  const disabled = (id) => page.isDisabled(id);
+  await page.click('#connect');
+  await page.fill('#key', key);
+
+  // packages nobody can use
+  for (const fw of ['nrf_new.hex', 'nrf_new.bin', 'mt_nrf_full.mota']) {
+    await choose(fw); assert(/only a delta/.test(await build()), fw); assert(await disabled('#dl'), fw);
+  }
+  await choose('nrf_new.bin', 'nrf_role.bin');
+  assert(/another build target \(0x00003333, the new one is 0x00002222\)/.test(await build()));
+  assert(/in-place/.test(await page.textContent('#summary')), 'an nRF52 .bin gives an in-place delta');
+  await choose('esp_big.bin');
+  assert(/at most 512 blocks/.test(await build())); assert(await disabled('#serve')); assert(!await disabled('#dl'));
+  console.log('ok    refused or warned: nRF52 full image, other build target, more than 512 blocks');
+
+  // the build reads the form: it is locked meanwhile, and a changed key drops the package
+  await choose('esp_new.bin', 'esp_old.bin');
+  const locked = await page.evaluate(() => { document.querySelector('#build').click();
+    return ['fw', 'base', 'ptype', 'compress', 'key'].every((id) => document.querySelector('#' + id).disabled); });
+  assert(locked, 'inputs locked during the build');
+  await page.waitForFunction(() => !document.querySelector('#dl').disabled);
+  const signer = await page.textContent('#signerhint');
+  await page.fill('#key', key2);
+  assert(await disabled('#dl'), 'a package signed with the old key is gone');
+  await page.waitForFunction((s) => document.querySelector('#signerhint').textContent !== s, signer);
+  await page.fill('#key', key2.slice(2)); assert(/key is not valid/.test(await build()));
+  await page.evaluate(([a, b]) => { const k = document.querySelector('#key');          // two quick changes: the last one counts
+    for (const v of [a, b]) { k.value = v; k.dispatchEvent(new Event('input')); } }, [key2, key]);
+  await page.waitForFunction((s) => document.querySelector('#signerhint').textContent === s, signer);
+  await page.waitForTimeout(200); assert.strictEqual(await page.textContent('#pub code'), signer);
+  console.log('ok    inputs locked while building; a new key needs a new package');
+
+  // the node refuses `ota folder on` three times: Start serving can be clicked again
+  await build(); await page.click('#serve');
+  await page.waitForFunction(() => window.__sim.refused === 3 && !document.querySelector('#serve').disabled, null, { timeout: 20000 });
+  assert(await disabled('#nudge'));
+  await page.evaluate(() => { window.__cfg.refuse = false; });
+  await page.click('#serve'); await page.waitForFunction(() => window.__sim.ready, null, { timeout: 15000 });
+  assert(await disabled('#serve')); assert(!await disabled('#nudge'));
+  console.log('ok    Start serving works again after the node refused it');
+
+  // a new package while serving: nothing is requested until the node serves it
+  const mid = () => page.evaluate(() => window.__sim.desc.mid.map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase());
+  const first = await mid();
+  await page.selectOption('#compress', 'crle');
+  assert(await disabled('#nudge')); assert(/still serves/.test(await page.textContent('#servenote')));
+  await build();
+  assert(await disabled('#nudge')); assert(await disabled('#handover'));
+  assert.strictEqual(await page.textContent('#serve'), 'Serve the new package');
+  await page.evaluate(() => { window.__sim.ready = false; });
+  await page.click('#serve'); await page.waitForFunction(() => window.__sim.ready, null, { timeout: 15000 });
+  const second = await mid(); assert.notStrictEqual(second, first);
+  assert(await page.isHidden('#servenote'));
+  // busy link right after a switch: no hand-over or request may overtake `ota folder on`
+  await page.selectOption('#compress', 'auto'); await build();
+  await page.click('#serve');
+  assert(await disabled('#nudge') && await disabled('#handover'), 'waits for the node to confirm the new package');
+  await page.waitForSelector('#nudge:not([disabled])', { timeout: 15000 }); assert.strictEqual(await mid(), first);
+  await page.selectOption('#compress', 'crle'); await build(); await page.click('#serve');
+  await page.waitForSelector('#nudge:not([disabled])', { timeout: 15000 });
+  // the served package loaded as a ready .mota and built again: a new key still drops it
+  await choose('mt_seq.mota'); await build(); assert(!await disabled('#nudge'), 'the same package');
+  await choose('esp_new.bin', 'esp_old.bin'); await build(); assert(!await disabled('#nudge'));
+  await page.fill('#key', key2); assert(await disabled('#dl') && await disabled('#nudge'));
+  assert(/same package again/.test(await page.textContent('#servenote')));
+  await page.fill('#key', key); await build();
+  await page.evaluate(() => { window.__sim.chunks = []; });
+  await page.fill('#targets', '693FAE0783D1'); await page.click('#nudge');
+  await page.waitForFunction(() => window.__sim.nudges.length === 1);
+  // building another one while requests run does not touch them
+  await page.selectOption('#compress', 'auto'); await build();
+  assert(await disabled('#serve') || await disabled('#stopnudge'), 'no switch while requests are being sent');
+  await page.waitForFunction(() => document.querySelector('#stopnudge').disabled, null, { timeout: 15000 });
+  assert(/Fetching/.test(await page.textContent('#ttable')), 'the only target: its fetch ends the requests');
+  const sim = await page.evaluate(() => window.__sim);
+  assert.deepStrictEqual(sim.nudges, ['ota nudge 693FAE0783D1 ' + second]);
+  assert.deepStrictEqual(sim.problems, []);
+  const want = fs.readFileSync(path.join(D, 'mt_seq.mota'));
+  for (const c of sim.chunks) assert(Buffer.from(c.data).equals(want.subarray(c.off, c.off + c.data.length)), 'READ at ' + c.off);
+  assert(/1 of 1 blocks/.test(await page.textContent('#progtext')), 'progress counts the served package');
+  console.log('ok    a new package while serving: switched with one click, requests name the served one');
+  assert.deepStrictEqual(errors, []);
+}
 
 (async () => {
   const browser = await chromium.launch();
@@ -192,10 +295,12 @@ const FAKE_SERIAL = () => {
 
   await page.fill('#targets', '693FAE0783D124C39624A5C8513F7EDD172BF7660AC5E3F9087D2C3D6DCAEB6E\nAABBCCDDEEFF');
   await page.click('details summary');
-  await page.fill('#retry', '10');
+  await page.fill('#retry', '10'); await page.fill('#tries', '1');
   await page.click('#nudge');
   await page.waitForFunction(() => window.__sim.fetched, null, { timeout: 30000 });
-  await page.waitForFunction(() => document.querySelector('#stopnudge').disabled, null, { timeout: 5000 });
+  assert.strictEqual(await page.isDisabled('#stopnudge'), false, 'one node fetches: the others still get their time');
+  await page.waitForFunction(() => document.querySelector('#stopnudge').disabled, null, { timeout: 20000 });
+  assert(/All requests sent/.test(await page.textContent('#ttable')), 'no "Fetching" for a node we cannot tell');
   const sim = await page.evaluate(() => window.__sim);
   const mid = want.subarray(28, 32).toString('hex').toUpperCase();
   assert(sim.nudges.every((l) => l.endsWith(mid)), sim.nudges.join(' | '));
@@ -241,6 +346,7 @@ const FAKE_SERIAL = () => {
   assert(!overflow, 'horizontal scroll at phone width');
   await page.screenshot({ path: path.join(D, 'page.png'), fullPage: true });
   assert.deepStrictEqual(errors, [], 'page errors: ' + errors.join('; '));
+  await secondPage(ctx);
   console.log('\nall passed');
   await browser.close();
 })().catch((e) => { console.error('FAIL', e.message); process.exit(1); });

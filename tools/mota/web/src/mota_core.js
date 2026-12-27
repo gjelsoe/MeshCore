@@ -41,6 +41,16 @@
   // High staging (repeater/sensor builds + a bootloader with high staging; `ota` shows bl:...+high): the
   // container may end below 0xEC000 (the page under InternalFS) instead of 0xD3000.
   const NRF52_MAX_INPLACE_MOTA_HIGH = (0xEC000 - 0x26000) - NRF52_INPLACE_MEMORY;        // 188,416 B
+  // Boards with SoftDevice S140 v7 start the app one page higher (0x27000): 4 KB less in both places. An unknown
+  // base (a .bin, a ready .mota) counts as v7, so the limit is never promised too large.
+  const NRF52_APP_BASES = [0x26000, 0x27000];
+  const nrf52Limits = (appBase) => {
+    const less = appBase === 0x26000 ? 0 : 0x1000;
+    return { low: NRF52_MAX_INPLACE_MOTA - less, high: NRF52_MAX_INPLACE_MOTA_HIGH - less };
+  };
+  // A node serves a package from an attached folder (this page) or a hosted copy only up to 512 blocks: its
+  // buffer for the leaves is OTA_PROOFGEN_SCRATCH = 4096 bytes (OtaManager::loadSource). More = never offered.
+  const MAX_SERVE_BLOCKS = 512;
 
   const SEEDER = { REQ0: 0x4d, REQ1: 0x53, RSP0: 0x6d, RSP1: 0x73, OP_COUNT: 1, OP_DESCRIBE: 2, OP_READ: 3,
     OP_STAT: 4, OP_BEGIN: 5, OP_WRITE: 6, OP_SREAD: 7, OP_FIN: 8, OK: 0, ERR: 1, DESC_WIRE: 38, WRITE_MAX: 512 };
@@ -93,6 +103,7 @@
     if (!eof) throw new Error('Intel HEX missing EOF record');
     return segs;
   }
+  const loadAddress = (segs) => segs.reduce((lo, [a]) => Math.min(lo, a), Infinity);
   function flatten(segs) {
     let lo = Infinity, hi = 0;
     for (const [a, d] of segs) { lo = Math.min(lo, a); hi = Math.max(hi, a + d.length); }
@@ -134,11 +145,12 @@
     for (let i = 0; i + 16 <= img.length; i++) {
       if (img[i] !== M[0] || !M.every((v, k) => img[i + k] === v)) continue;
       const r = { abi: img[i + 8] | (img[i + 9] << 8), codecs: img[i + 10] | (img[i + 11] << 8), features: img[i + 12],
-        sd: 0, version: 0, board: '', foreign: false };
+        sd: 0, version: 0, release: 0, board: '', foreign: false };
       // byte 12 is ours only with codec bit 4: mikecarper's OTAFIX fork uses the same magic, byte 12 = storage flags
       if (!(r.codecs & 0x10)) { r.foreign = r.features !== 0; r.features = 0; }
       if ((r.features & 0x04) && i + 48 <= img.length) {
         r.sd = img[i + 16] | (img[i + 17] << 8); r.version = rdU32(img, i + 20);
+        r.release = img[i + 18] | (img[i + 19] << 8);          // the "-motaX.Y.Z" of the tag; 0 = unknown
         const b = img.subarray(i + 24, i + 48), z = b.indexOf(0);
         r.board = String.fromCharCode(...(z >= 0 ? b.subarray(0, z) : b));
       } else r.features &= ~0x04;
@@ -146,7 +158,9 @@
     }
     return null;
   }
-  const blVersionStr = (v) => `${(v >>> 16) & 255}.${(v >>> 8) & 255}.${v & 255}`;
+  /** "0.9.2", or "0.9.2-mota3.2.4" when the marker names its release. `k` = blMarker() result. */
+  const blVersionStr = (k) => `${(k.version >>> 16) & 255}.${(k.version >>> 8) & 255}.${k.version & 255}`
+    + (k.release ? `-mota${k.release >> 8}.${(k.release >> 4) & 15}.${k.release & 15}` : '');
   const sdStr = (v) => `S140 ${v >> 8}.${(v >> 4) & 15}.${v & 15}`;
   /**
    * The bootloader region (40 KB, 0xFF where the file has nothing) from a bootloader .hex (with or without the
@@ -232,6 +246,37 @@
       return out;
     }
     return null;
+  }
+  /**
+   * Which chip a flat app image is for: 'esp32' (image magic 0xE9), 'nrf52' (Cortex-M vector table: stack in RAM,
+   * reset handler in the app area) or null.
+   */
+  function imageFamily(image) {
+    if (image.length < 8) return null;
+    if (image[0] === 0xe9) return 'esp32';
+    const sp = rdU32(image, 0), rst = rdU32(image, 4), pc = rst & ~1;
+    return sp > 0x20000000 && sp <= 0x20040000 && (rst & 1) && pc >= NRF52_APP_BASES[0] && pc < 0xed000 ? 'nrf52' : null;
+  }
+  /**
+   * A chosen firmware file -> { image, family, appBase } or { mota }. `family` as imageFamily (a .hex, .uf2 or DFU
+   * .zip is always nRF52); `appBase` = the flash address the app starts at, 0 if the file does not tell.
+   */
+  async function readFirmwareFile(buf, name) {
+    if (/\.mota$/i.test(name)) return { mota: buf };
+    let image, at = 0;
+    if (/\.hex$/i.test(name)) { const s = hexSegments(new TextDecoder().decode(buf)); image = flatten(s); at = loadAddress(s); }
+    else if (/\.uf2$/i.test(name)) { const s = uf2Segments(buf); image = cutAtEndF(flatten(s)); at = loadAddress(s); }
+    else if (/\.zip$/i.test(name)) { image = await parseDfuZip(buf); at = await dfuZipAppBase(buf); }
+    else return { image: buf, family: imageFamily(buf), appBase: 0 };
+    return { image, family: 'nrf52', appBase: NRF52_APP_BASES.includes(at) ? at : 0 };
+  }
+  /** The app start address from the SoftDevice a DFU package asks for: S140 6.1.1 (0xB6), 7.3.0 (0x123), else 0. */
+  async function dfuZipAppBase(buf) {
+    try {
+      const mf = JSON.parse(new TextDecoder().decode(await unzipEntry(buf, 'manifest.json'))).manifest.application;
+      const sd = mf.init_packet_data.softdevice_req.map(Number);
+      return sd.length !== 1 ? 0 : sd[0] === 0xb6 ? 0x26000 : sd[0] === 0x123 ? 0x27000 : 0;
+    } catch (e) { return 0; }
   }
   /** nRF52 DFU package (.zip from the build: manifest.json + firmware.bin + .dat) -> its application image. */
   async function parseDfuZip(buf) {
@@ -321,6 +366,8 @@
   }
   const publicKey = async (seed) => new Uint8Array(await dep.ed.getPublicKeyAsync(seed));
 
+  const NRF52_FULL = 'nRF52 nodes cannot install a full firmware over the mesh, only a delta: '
+    + 'also choose the firmware installed on the node';
   // ---- build ----------------------------------------------------------------------------------------------
   /**
    * Build a v3 `.mota`.
@@ -329,17 +376,20 @@
    *   patchType : 'sequential' (ESP32 A/B) | 'in-place' (nRF52 OTAFIX bootloader)
    *   seed      : 32-byte Ed25519 seed, or null for unsigned (a nudge only acts on signed packages)
    *   encode    : optional async (kind, from, to) => patch, e.g. offloaded to a Web Worker
+   *   family    : 'nrf52' when the file type says so (readFirmwareFile); otherwise the image itself decides
+   * Returns { bytes, manifest, ident, baseIdent } (baseIdent: the base's EndF, null for a full image).
    */
-  // compress (sequential deltas): 'auto' = the smaller of CRLE and LZMA (codec 3, needs firmware with LZMA
-  // support), 'crle' = plain patch (any OTA firmware), 'lzma' = always wrap. In-place deltas stay CRLE (the nRF52
-  // bootloader decodes them). `wrap` may be given to run the LZMA step elsewhere (Web Worker).
+  // compress: 'auto' = the smaller of CRLE and LZMA (codec 3 for a sequential delta, needs firmware with LZMA
+  // support; codec 4 for an in-place delta, needs a bootloader with codec 4), 'crle' = plain patch, 'lzma' =
+  // always wrap. `wrap` may be given to run the LZMA step elsewhere (Web Worker).
   async function buildMota({ image, base = null, patchType = 'sequential', seed = null, encode = null, force = false,
-    compress = 'auto', wrap = null }) {
+    compress = 'auto', wrap = null, family = null }) {
     const ident = await parseEndF(image);
     if (!ident) throw new Error('new firmware has no valid EndF trailer — build it with ENABLE_OTA (tools/mota/pio_endf.py)');
-    let codec = CODEC.FULL, payload = image, baseHash = new Uint8Array(8);
+    let codec = CODEC.FULL, payload = image, baseHash = new Uint8Array(8), baseIdent = null;
+    if (!base && (family || imageFamily(image)) === 'nrf52') throw new Error(NRF52_FULL);
     if (base) {
-      const b = await parseEndF(base);
+      const b = baseIdent = await parseEndF(base);
       if (!b) throw new Error('installed firmware has no valid EndF trailer — it must be the exact image running on the node');
       if (!force && b.hwId !== ident.hwId) throw new Error(`installed firmware is for "${b.hwId}", new firmware for "${ident.hwId}"`);
       if (equal(b.bodyHash, ident.bodyHash)) throw new Error('installed and new firmware are identical');
@@ -379,7 +429,7 @@
     mf.set([0xff, 0xff, 0xff, 0xff], OFF.APPROVAL);
     const total = HEADER_LEN + MFL + leaves.length * HASH_LEN + payload.length + TRAILER.length;
     const bytes = concat([MAGIC, u32le(total), mf, ...leaves, payload, TRAILER]);
-    return { bytes, manifest: parseMota(bytes), ident };
+    return { bytes, manifest: parseMota(bytes), ident, baseIdent };
   }
 
   /** Parse (and structurally check) a `.mota`; throws on anything the firmware would reject outright. */
@@ -416,6 +466,7 @@
       if (!equal(leaves[i], bytes.subarray(m.leavesOff + i * HASH_LEN, m.leavesOff + (i + 1) * HASH_LEN))) { problems.push(`leaf ${i} mismatch`); break; }
     if (!equal(await merkleRoot(leaves), m.merkleRoot)) problems.push('merkle_root mismatch');
     if (!equal(await sha256(payload), bytes.subarray(HEADER_LEN + OFF.PAYLOAD_HASH, HEADER_LEN + OFF.PAYLOAD_HASH + 32))) problems.push('payload_hash mismatch');
+    if (m.codec === CODEC.FULL && imageFamily(payload) === 'nrf52') problems.push(NRF52_FULL);
     if (m.signed) {
       const mf = bytes.subarray(HEADER_LEN, HEADER_LEN + MFL);
       const ok = await dep.ed.verifyAsync(mf.subarray(OFF.SIGNATURE, OFF.SIGNATURE + 64), mf.subarray(0, SIGNED_LEN), m.signer);
@@ -428,7 +479,7 @@
   function suggestedName(m) {
     if (m.codec === CODEC.BOOTLOADER) {
       const board = ((m.bl && m.bl.board) || 'nrf52').replace(/[^A-Za-z0-9_.-]/g, '_');
-      return `bootloader_${board}_v${m.bl ? blVersionStr(m.bl.version) : '?'}_${toHex(m.mid)}.mota`;
+      return `bootloader_${board}_v${m.bl ? blVersionStr(m.bl) : '?'}_${toHex(m.mid)}.mota`;
     }
     const kind = m.codec === CODEC.FULL ? 'full' : m.codec === CODEC.SEQUENTIAL ? 'seqdelta'
       : m.codec === CODEC.SEQUENTIAL_LZMA ? 'seqlzdelta' : m.codec === CODEC.INPLACE_LZMA ? 'iplzdelta' : 'ipdelta';
@@ -444,16 +495,20 @@
     wrU32(w, 26, m.payloadOff); wrU32(w, 30, m.payloadSize);
     return w;
   }
-  /** Serve-only seeder over a list of `.mota` byte arrays. handle() -> [status, payload] or null to ignore. */
+  /**
+   * Serve-only seeder over a list of `.mota` byte arrays. handle() -> [status, payload] or null to ignore.
+   * A READ is refused until this list was DESCRIBEd: after a switch to another package the node may still ask for
+   * bytes of the one it knows, until `ota folder on` makes it read the list again.
+   */
   class SeederCore {
     constructor(motas) { this.items = motas.map((b) => ({ bytes: b, m: parseMota(b) })); }
     handle(op, args) {
       const S = SEEDER;
       if (op === S.OP_COUNT) return [S.OK, Uint8Array.of(Math.min(this.items.length, 255))];
-      if (op === S.OP_DESCRIBE) { const it = this.items[args[0]]; return it ? [S.OK, describe(it.bytes, it.m)] : [S.ERR, new Uint8Array(0)]; }
+      if (op === S.OP_DESCRIBE) { const it = this.items[args[0]]; if (it) it.known = true; return it ? [S.OK, describe(it.bytes, it.m)] : [S.ERR, new Uint8Array(0)]; }
       if (op === S.OP_READ) {
         const it = this.items[args[0]], off = rdU32(args, 1), len = args[5] | (args[6] << 8);
-        return it && off + len <= it.bytes.length ? [S.OK, it.bytes.slice(off, off + len)] : [S.ERR, new Uint8Array(0)];
+        return it && it.known && off + len <= it.bytes.length ? [S.OK, it.bytes.slice(off, off + len)] : [S.ERR, new Uint8Array(0)];
       }
       if (op >= S.OP_STAT && op <= S.OP_FIN) return [S.ERR, new Uint8Array(0)];   // no pull-to-folder capture here
       return null;
@@ -473,20 +528,22 @@
   }
   /**
    * Byte-stream demultiplexer for the shared serial wire: seeder requests (`M S op args xsum`) and the node's
-   * console text. Same resync rule as motatool serve_loop: a request starts where `M` is followed by `S`.
+   * console text (UTF-8). A request starts where `M` is followed by `S` and a known op (1..8, control characters
+   * that never follow "MS" in text), so a line such as "RMS 5" stays a line.
    * feed() returns events [{type:'req', op, args}] / [{type:'line', text}] / [{type:'bad'}].
    */
   class WireParser {
     // Only an 'M' is held back (it may start "M S"); every other byte is handled at once, so a console line
     // is emitted the moment its '\n' arrives (holding the previous byte delayed each reply by one line).
-    constructor() { this.held = false; this.line = ''; this.frame = null; }
+    constructor() { this.held = false; this.line = []; this.frame = null; this.dec = new TextDecoder(); }
     get inFrame() { return this.frame !== null; }
     text(c, ev) {
       if (c === 10 || this.line.length > 512) {
-        const t = this.line.replace(/\r$/, ''); if (t.trim()) ev.push({ type: 'line', text: t }); this.line = '';
+        const t = this.dec.decode(Uint8Array.from(this.line)).replace(/\r$/, '');
+        if (t.trim()) ev.push({ type: 'line', text: t }); this.line = [];
         if (c === 10) return;
       }
-      this.line += String.fromCharCode(c);
+      this.line.push(c);
     }
     feed(chunk) {
       const ev = [];
@@ -496,7 +553,11 @@
           f.buf.push(b);
           if (f.need < 0) {                                          // first byte = op
             const h = requestHeaderLen(b);
-            if (h < 0) { this.frame = null; ev.push({ type: 'bad' }); continue; }
+            if (h < 0) {                                             // not a request: "MS" was text
+              this.frame = null; this.text(SEEDER.REQ0, ev); this.text(SEEDER.REQ1, ev);
+              if (b === SEEDER.REQ0) this.held = true; else this.text(b, ev);
+              continue;
+            }
             f.op = b; f.need = h + 1; f.buf = [];                    // header + xsum (WRITE: + data, below)
             continue;
           }
@@ -538,26 +599,46 @@
     return out;
   }
   /**
-   * Re-send schedule. A nudge is one unacknowledged flood, so it is repeated every `retryMs` until the swarm
-   * visibly fetches the package (the node READs payload blocks from us) or `maxTries` is spent. A send only
+   * Re-send schedule. A nudge is one unacknowledged flood, so it is repeated every `retryMs` until `maxTries` is
+   * spent. With one target it stops when the node READs payload blocks from us after the request was sent. That
+   * only says SOME node fetches: with several targets (or `othersFetching`: blocks were being read before we
+   * asked) every target gets all its sends; a node that already has the update ignores a repeat. A send only
    * counts once the node's console confirms it (`OK nudged <prefix>`): a line written while the node was
    * itself waiting on a seeder reply can be swallowed, so an unconfirmed send is retried after `confirmMs`.
    */
   class Nudger {
     constructor({ prefixes, mid, install = true, payloadOff, retryMs = 120000, maxTries = 5, confirmMs = 6000,
-      catalogGraceMs = 8000, gapMs = 2000, now = 0 }) {
+      catalogGraceMs = 8000, gapMs = 2000, othersFetching = false, now = 0 }) {
       this.t = prefixes.map((p) => ({ prefix: p, sent: 0, confirmed: 0, pendingAt: null, nextAt: 0 }));
       Object.assign(this, { mid, install, payloadOff, retryMs, maxTries, confirmMs, catalogGraceMs, gapMs });
       this.started = now; this.catalogSeen = false; this.fetching = false; this.lineAt = -Infinity;
+      this.stopOnFetch = prefixes.length === 1 && !othersFetching;
     }
     command(t) { return `ota nudge ${t.prefix} ${toHex(this.mid)}${this.install ? '' : ' fetch'}`; }
-    done(t) { return this.fetching || t.confirmed >= this.maxTries || t.sent >= this.maxTries + 3; }
-    get finished() { return this.t.every((t) => this.done(t)); }
+    done(t) { return (this.fetching && this.stopOnFetch) || t.confirmed >= this.maxTries || t.sent >= this.maxTries + 3; }
+    /** All sends spent AND the last one had its time to work (retryMs, or confirmMs without a confirmation). */
+    finished(now) {
+      if (this.fetching && this.stopOnFetch) return true;
+      return this.t.every((t) => this.done(t) && now >= (t.pendingAt !== null ? t.pendingAt + this.confirmMs : t.nextAt));
+    }
+    /** What the page shows for one target. */
+    state(t, now) {
+      if (this.fetching && this.stopOnFetch) return 'Fetching';
+      if (t.pendingAt !== null && now - t.pendingAt < this.confirmMs) return 'Waiting for repeater';
+      if (!t.sent) return 'Queued';
+      if (!this.done(t)) return 'Waiting to re-send';
+      if (!t.confirmed) return 'Not sent by the repeater';
+      if (now < t.nextAt) return 'Waiting for the node';
+      return this.fetching ? 'All requests sent' : 'No response';
+    }
     /** Feed seeder requests. Returns a note when the first block fetch is seen. */
     onRequest(op, args) {
       if (op === SEEDER.OP_DESCRIBE) this.catalogSeen = true;
-      if (op === SEEDER.OP_READ && args[0] === 0 && rdU32(args, 1) >= this.payloadOff && !this.fetching) {
-        this.fetching = true; return 'the mesh is fetching blocks of this update — nudging stopped';
+      if (op === SEEDER.OP_READ && args[0] === 0 && rdU32(args, 1) >= this.payloadOff && !this.fetching
+          && this.t.some((t) => t.sent)) {
+        this.fetching = true;
+        return 'the mesh is fetching blocks of this update — ' + (this.stopOnFetch ? 'nudging stopped'
+          : 'the page cannot see which node it is, so every node still gets its requests');
       }
       return null;
     }
@@ -710,7 +791,7 @@
   const dataPackets = (payloadSize) => Math.ceil(payloadSize / BLOCK_SIZE) * Math.ceil(BLOCK_SIZE / 171);
 
   const api = {
-    init, CODEC, SEEDER, FORMAT_VER, HASH_LEN, MFL, NUDGE_PREFIX, NRF52_INPLACE_MEMORY, NRF52_MAX_INPLACE_MOTA, NRF52_MAX_INPLACE_MOTA_HIGH,
+    init, equal, imageFamily, readFirmwareFile, nrf52Limits, MAX_SERVE_BLOCKS, CODEC, SEEDER, FORMAT_VER, HASH_LEN, MFL, NUDGE_PREFIX, NRF52_INPLACE_MEMORY, NRF52_MAX_INPLACE_MOTA, NRF52_MAX_INPLACE_MOTA_HIGH,
     BL_START, BL_SIZE, BL_PAD, blMarker, blVersionStr, sdStr, bootloaderRegion, checkBootloader, buildBootloaderMota,
     toHex, fromHex, parseIntelHex, parseUf2, parseDfuZip, unzipEntry, cutAtEndF, parseEndF, versionStr, encodeSequential, encodeInPlace, lzmaWrap, leafHashes, merkleRoot,
     parseSeed, publicKey, buildMota, parseMota, verifyMota, suggestedName, SeederCore, encodeResponse, WireParser,

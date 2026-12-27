@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 // Read the bootloader's OTA capability marker so the app can decide, BEFORE staging+approving+rebooting,
@@ -19,7 +20,7 @@ namespace mesh {
 namespace ota {
 
 // Marker: magic[8] "MOTABLDR" + apply_abi(2) + codec_mask(2) + features(1) + reserved(3), and with
-// MOTA_BL_FEAT_EXT: sd_version(2) + reserved(2) + bl_version(4) + board[24] (48 bytes in all).
+// MOTA_BL_FEAT_EXT: sd_version(2) + release(2) + bl_version(4) + board[24] (48 bytes in all).
 static const uint8_t OTA_BL_MAGIC[8] = { 'M','O','T','A','B','L','D','R' };
 static const uint32_t OTA_BL_MARKER_LEN = 16, OTA_BL_MARKER_EXT_LEN = 48, OTA_BL_BOARD_LEN = 24;
 
@@ -36,6 +37,7 @@ struct OtaBlCaps {
   // only with MOTA_BL_FEAT_EXT (else 0 / ""):
   uint16_t sd_version = 0;   // SoftDevice the bootloader is built for, e.g. 0x0611 = S140 6.1.1
   uint32_t bl_version = 0;   // (major << 16) | (minor << 8) | patch
+  uint16_t release = 0;      // OTAFIX "-motaX.Y.Z": (X << 8) | (Y << 4) | Z; 0 = unknown (all before mota3.2.4)
   char     board[OTA_BL_BOARD_LEN + 1] = {0};   // its BOARD (make BOARD=...), e.g. "heltec_t096"
 };
 // Power-safe apply: the bootloader journals progress (MOTA_NRF52_JOURNAL) and resumes an interrupted apply.
@@ -61,6 +63,7 @@ inline OtaBlCaps ota_bl_caps_parse(const uint8_t* img, uint32_t len) {
     }
     if ((c.features & MOTA_BL_FEAT_EXT) && i + OTA_BL_MARKER_EXT_LEN <= len) {
       c.sd_version = (uint16_t)(p[16] | ((uint16_t)p[17] << 8));
+      c.release    = (uint16_t)(p[18] | ((uint16_t)p[19] << 8));
       c.bl_version = (uint32_t)p[20] | ((uint32_t)p[21] << 8) | ((uint32_t)p[22] << 16) | ((uint32_t)p[23] << 24);
       memcpy(c.board, p + 24, OTA_BL_BOARD_LEN); c.board[OTA_BL_BOARD_LEN] = 0;
     } else {
@@ -69,6 +72,24 @@ inline OtaBlCaps ota_bl_caps_parse(const uint8_t* img, uint32_t len) {
     break;
   }
   return c;
+}
+
+// "0.9.2", or "0.9.2-mota3.2.4" when the marker has a release. `out` needs OTA_BL_VERSION_STR bytes.
+static const size_t OTA_BL_VERSION_STR = 32;
+inline const char* ota_bl_version_str(const OtaBlCaps& c, char* out) {
+  int n = snprintf(out, OTA_BL_VERSION_STR, "%u.%u.%u", (unsigned)(c.bl_version >> 16) & 0xFF,
+                   (unsigned)(c.bl_version >> 8) & 0xFF, (unsigned)c.bl_version & 0xFF);
+  if (c.release) snprintf(out + n, OTA_BL_VERSION_STR - n, "-mota%u.%u.%u", (unsigned)c.release >> 8,
+                          ((unsigned)c.release >> 4) & 0xF, (unsigned)c.release & 0xF);
+  return out;
+}
+
+// True if bootloader `a` is older than `b`: the version first, then the release (several releases share one
+// version). A 0 (unknown) is never older or newer.
+inline bool ota_bl_older(const OtaBlCaps& a, const OtaBlCaps& b) {
+  if (!a.bl_version || !b.bl_version) return false;
+  if (a.bl_version != b.bl_version) return a.bl_version < b.bl_version;
+  return a.release && b.release && a.release < b.release;
 }
 
 // Scan the bootloader flash region for the marker. Returns {present=false} if not found / non-nRF52.

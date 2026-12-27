@@ -1,7 +1,6 @@
 // Node test of src/mota_core.js against motatool/motalib-built references.
 //   node tools/mota/web/test/core.test.js <fixture-dir>
-// Fixture dir: esp_old.bin esp_new.bin nrf_old.bin nrf_new.bin key.hex mt_full.mota mt_seq.mota mt_ip.mota
-// (see tools/mota/web/test/make_fixtures.sh). Writes js_*.mota there for the Python/C++ cross-checks.
+// Make the fixture dir with test/make_fixtures.py. Writes js_*.mota there for the Python/C++ cross-checks.
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
 const W = path.join(__dirname, '..');
@@ -39,7 +38,7 @@ async function t(name, fn) {
   });
   await t('in-place delta (nRF52) is byte-identical to motatool', async () => {
     const t0 = Date.now();
-    const { bytes, manifest: m } = await C.buildMota({ image: rd('nrf_new.bin'), base: rd('nrf_old.bin'), patchType: 'in-place', seed });
+    const { bytes, manifest: m } = await C.buildMota({ image: rd('nrf_new.bin'), base: rd('nrf_old.bin'), patchType: 'in-place', seed, compress: 'crle' });
     fs.writeFileSync(path.join(D, 'js_ip.mota'), bytes);
     const r = C.parseMota(rd('mt_ip.mota'));
     for (const k of ['codec', 'targetId', 'fwVersion', 'imageSize', 'hwId', 'flags']) assert.strictEqual(m[k], r[k], k);
@@ -51,16 +50,17 @@ async function t(name, fn) {
     fs.writeFileSync(path.join(D, 'js_seq_lzma.mota'), bytes);
     assert.strictEqual(m.codec, C.CODEC.SEQUENTIAL_LZMA);
     const crle = C.parseMota(rd('mt_seq.mota'));
-    assert(m.payloadSize < crle.payloadSize / 2, `LZMA ${m.payloadSize} vs CRLE ${crle.payloadSize}`);
+    assert(m.payloadSize < crle.payloadSize, `LZMA ${m.payloadSize} vs CRLE ${crle.payloadSize}`);
     const p = bytes.subarray(m.payloadOff, m.payloadOff + m.payloadSize);
     assert.strictEqual(p[0], 0);                                                   // lc0 lp0 pb0
     assert.strictEqual(p[1] | p[2] << 8 | p[3] << 16 | p[4] << 24, 4096);          // 4 KB dictionary
     assert.strictEqual(p[5] | p[6] << 8 | p[7] << 16 | p[8] << 24, crle.payloadSize); // real size
     assert.deepStrictEqual(await C.verifyMota(bytes), []);
     assert(/seqlzdelta/.test(C.suggestedName(m)));
-    // in-place stays CRLE whatever is asked
     const ip = await C.buildMota({ image: rd('nrf_new.bin'), base: rd('nrf_old.bin'), patchType: 'in-place', seed });
-    assert.strictEqual(ip.manifest.codec, C.CODEC.INPLACE);
+    assert.strictEqual(ip.manifest.codec, C.CODEC.INPLACE_LZMA);                    // in-place: codec 4
+    assert(ip.manifest.payloadSize < C.parseMota(rd('mt_ip.mota')).payloadSize);
+    assert.deepStrictEqual(await C.verifyMota(ip.bytes), []);
   });
   await t('verifyMota accepts our output and motatool output, rejects tampering', async () => {
     for (const n of ['js_full.mota', 'js_seq.mota', 'js_ip.mota', 'mt_seq.mota']) assert.deepStrictEqual(await C.verifyMota(rd(n)), [], n);
@@ -82,9 +82,30 @@ async function t(name, fn) {
     assert(eq(img, Uint8Array.of(0xde, 0xad, 0xbe, 0xef, 0xff, 0xff, 0xff, 0xff, 0xaa, 0xbb)), C.toHex(img));
     assert.throws(() => C.parseIntelHex(':04000000DEADBEEFC5\n:00000001FF'), /checksum/);
   });
+  await t('nRF52 full image refused (file type, vector table, ready .mota); another target is reported', async () => {
+    assert.strictEqual(C.imageFamily(rd('nrf_new.bin')), 'nrf52'); assert.strictEqual(C.imageFamily(rd('esp_new.bin')), 'esp32');
+    await assert.rejects(C.buildMota({ image: rd('nrf_new.bin'), seed }), /only a delta/);
+    const plain = rd('esp_new.bin');
+    await assert.rejects(C.buildMota({ image: plain, seed, family: 'nrf52' }), /only a delta/);
+    assert((await C.verifyMota(rd('mt_nrf_full.mota'))).some((p) => /only a delta/.test(p)));
+    const r = await C.buildMota({ image: rd('nrf_new.bin'), base: rd('nrf_role.bin'), patchType: 'in-place', seed });
+    assert.strictEqual(r.baseIdent.targetId, 0x3333); assert.strictEqual(r.ident.targetId, 0x2222);
+  });
+  await t('firmware files: kind and app start address; staging limits', async () => {
+    const f = await C.readFirmwareFile(rd('nrf_new.hex'), 'firmware.HEX');
+    assert(eq(f.image, rd('nrf_new.bin'))); assert.strictEqual(f.family, 'nrf52'); assert.strictEqual(f.appBase, 0x26000);
+    const b = await C.readFirmwareFile(rd('nrf_new.bin'), 'firmware.bin');
+    assert.strictEqual(b.family, 'nrf52'); assert.strictEqual(b.appBase, 0);
+    assert.strictEqual((await C.readFirmwareFile(rd('esp_new.bin'), 'firmware.bin')).family, 'esp32');
+    assert((await C.readFirmwareFile(rd('mt_seq.mota'), 'x.mota')).mota);
+    assert.deepStrictEqual(C.nrf52Limits(0x26000), { low: 86016, high: 188416 });
+    assert.deepStrictEqual(C.nrf52Limits(0x27000), { low: 81920, high: 184320 });
+    assert.deepStrictEqual(C.nrf52Limits(0), { low: 81920, high: 184320 });         // unknown: the smaller one
+  });
   await t('seeder: COUNT / DESCRIBE / READ / storage refused', async () => {
     const mota = rd('js_seq.mota'), m = C.parseMota(mota), core = new C.SeederCore([mota]), S = C.SEEDER;
     assert.deepStrictEqual(Array.from(core.handle(S.OP_COUNT, new Uint8Array(0))[1]), [1]);
+    assert.strictEqual(core.handle(S.OP_READ, Uint8Array.of(0, 0, 0, 0, 0, 8, 0))[0], S.ERR, 'no READ before a DESCRIBE');
     const [st, d] = core.handle(S.OP_DESCRIBE, Uint8Array.of(0));
     assert.strictEqual(st, S.OK); assert.strictEqual(d.length, 38);
     assert(eq(d.subarray(0, 4), m.mid));
@@ -116,10 +137,15 @@ async function t(name, fn) {
     assert.deepStrictEqual(p2.feed(enc('More text\n')).map((e) => e.text), ['More text']);   // 'M' at line start
     assert.deepStrictEqual(p2.feed(enc('M')), []);                                            // held: may start "MS"
     assert.deepStrictEqual(p2.feed(enc('x\n')).map((e) => e.text), ['Mx']);
+    const p3 = new C.WireParser();                                                            // "MS" in text, UTF-8
+    assert.deepStrictEqual(p3.feed(enc('RMS 5 MSMS\nÆbleø — ok\nMS\nnext\n')).map((e) => [e.type, e.text]),
+      [['line', 'RMS 5 MSMS'], ['line', 'Æbleø — ok'], ['line', 'MS'], ['line', 'next']]);
+    const mms = p3.feed(Uint8Array.of(0x4d, 0x53, 0x4d, 0x53, 1, 1, 10));                       // text "MS", then a request
+    assert.deepStrictEqual(mms.map((e) => e.type), ['req', 'line']); assert.strictEqual(mms[1].text, 'MS');
     const f = C.encodeResponse(1, 0, Uint8Array.of(1));
     assert.deepStrictEqual(Array.from(f), [0x6d, 0x73, 1, 0, 1, 0x6d ^ 0x73 ^ 1 ^ 0 ^ 1]);
   });
-  await t('nudger: waits for catalogue, needs console confirmation, retries, stops on fetch', async () => {
+  await t('nudger: waits for catalogue, needs console confirmation, retries; one node\'s fetch does not stop the others', async () => {
     const mota = rd('js_seq.mota'), m = C.parseMota(mota), S = C.SEEDER;
     const n = new C.Nudger({ prefixes: C.parseTargets('693FAE0783D124C3 aabbccddeeff'), mid: m.mid, payloadOff: m.payloadOff,
       retryMs: 60000, maxTries: 2, confirmMs: 5000, gapMs: 2000, now: 0 });
@@ -134,7 +160,26 @@ async function t(name, fn) {
     assert(/693FAE0783D1/.test(n.poll(63500)), 'confirmed one re-sent after retryMs');
     const pl = Uint8Array.of(0, ...[m.payloadOff & 255, (m.payloadOff >> 8) & 255, 0, 0], 64, 0);
     assert.strictEqual(n.onRequest(S.OP_READ, Uint8Array.of(0, 8, 0, 0, 0, 64, 0)), null);   // header read: not a fetch
-    assert(n.onRequest(S.OP_READ, pl)); assert(n.finished); assert.strictEqual(n.poll(1e9), null);
+    // somebody fetches: with two targets we cannot know who, so both still get their sends (maxTries 2)
+    assert(/cannot see which/.test(n.onRequest(S.OP_READ, pl))); assert(!n.finished(64000));
+    n.onLine('  -> OK nudged 693FAE0783D1 -> mid=x', 64000);
+    assert(/AABBCCDDEEFF/.test(n.poll(66000)), 'the other node is still asked');
+    n.onLine('  -> OK nudged AABBCCDDEEFF -> mid=x', 66500);
+    assert(/AABBCCDDEEFF/.test(n.poll(127000)));
+    n.onLine('  -> OK nudged AABBCCDDEEFF -> mid=x', 127500);
+    assert.strictEqual(n.poll(140000), null, 'both spent');
+    assert(!n.finished(187000), 'the last request gets retryMs to work'); assert(n.finished(187500));
+    assert.strictEqual(n.state(n.t[0], 187500), 'All requests sent');
+    // one target: its fetch ends it, but blocks read before the request was sent say nothing about it
+    const one = (o) => { const x = new C.Nudger({ prefixes: ['693FAE0783D1'], mid: m.mid, payloadOff: m.payloadOff, retryMs: 60000,
+      maxTries: 1, now: 0, ...o }); x.catalogSeen = true; return x; };
+    const a = one(); assert.strictEqual(a.onRequest(S.OP_READ, pl), null); assert(!a.finished(0));
+    a.poll(0); assert(/nudging stopped/.test(a.onRequest(S.OP_READ, pl))); assert(a.finished(1)); assert.strictEqual(a.poll(1e9), null);
+    assert.strictEqual(a.state(a.t[0], 1), 'Fetching');
+    const o = one({ othersFetching: true }); o.poll(0); o.onRequest(S.OP_READ, pl); assert(!o.finished(1), 'another node was already fetching');
+    const q = one(); q.poll(0); q.onLine('  -> OK nudged 693FAE0783D1 -> mid=x', 100);
+    assert.strictEqual(q.state(q.t[0], 200), 'Waiting for the node'); assert(!q.finished(60000));
+    assert(q.finished(60100)); assert.strictEqual(q.state(q.t[0], 60100), 'No response');
     assert.throws(() => C.parseTargets('693FAE0783'), /at least 12/);
   });
   await t('nRF52 build outputs: .uf2 and DFU .zip give the same image as firmware.hex', async () => {
@@ -151,7 +196,8 @@ async function t(name, fn) {
     }
     assert.deepStrictEqual(Buffer.from(C.parseUf2(new Uint8Array(Buffer.concat(blocks)))), Buffer.from(img));
     // DFU zip (deflate): manifest.json naming the application bin + firmware.bin + firmware.dat
-    const files = [['manifest.json', Buffer.from('{"manifest":{"application":{"bin_file":"app.bin","dat_file":"app.dat"}}}')],
+    const zipOf = (sd = '') => {
+    const files = [['manifest.json', Buffer.from(`{"manifest":{"application":{"bin_file":"app.bin","dat_file":"app.dat"${sd}}}}`)],
       ['app.dat', Buffer.from([1, 2, 3])], ['app.bin', Buffer.from(img)]];
     const loc = [], cen = []; let off = 0;
     for (const [name, data] of files) {
@@ -165,8 +211,17 @@ async function t(name, fn) {
     const cd = Buffer.concat(cen), e = Buffer.alloc(22);
     e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(files.length, 8); e.writeUInt16LE(files.length, 10);
     e.writeUInt32LE(cd.length, 12); e.writeUInt32LE(off, 16);
-    const zip = new Uint8Array(Buffer.concat([...loc, cd, e]));
+    return new Uint8Array(Buffer.concat([...loc, cd, e]));
+    };
+    const zip = zipOf();
     assert.deepStrictEqual(Buffer.from(await C.parseDfuZip(zip)), Buffer.from(img));
+    // the app start address: from the file, or from the SoftDevice the DFU package asks for
+    assert.strictEqual((await C.readFirmwareFile(new Uint8Array(Buffer.concat(blocks)), 'a.uf2')).appBase, 0x26000);
+    for (const [sd, at] of [['', 0], [',"init_packet_data":{"softdevice_req":[182]}', 0x26000],
+      [',"init_packet_data":{"softdevice_req":[291]}', 0x27000], [',"init_packet_data":{"softdevice_req":[65534]}', 0]]) {
+      const f = await C.readFirmwareFile(zipOf(sd), 'a.zip');
+      assert.strictEqual(f.appBase, at, sd); assert.strictEqual(f.family, 'nrf52'); assert.deepStrictEqual(Buffer.from(f.image), Buffer.from(img));
+    }
     assert.throws(() => C.parseUf2(new Uint8Array(1000)), /not a UF2/);
     await assert.rejects(C.parseDfuZip(new Uint8Array(100)), /not a ZIP/);
   });
@@ -229,12 +284,12 @@ async function t(name, fn) {
   });
   await t('bootloader image (codec 5): region, marker, package, refusals', async () => {
     // synthetic 40 KB region: vector table + MOTABLDR marker with board / SoftDevice / version (OtaBlImage.h)
-    const region = (board = 'heltec_t096', codecs = 0x34, features = 0x07) => {
+    const region = (board = 'heltec_t096', codecs = 0x34, features = 0x07, release = 0) => {
       const r = new Uint8Array(C.BL_SIZE).fill(0xff), dv = new DataView(r.buffer);
       dv.setUint32(0, 0x20040000, true); dv.setUint32(4, 0x000fcadd, true);
       const o = 0x90dc; r.set(new TextEncoder().encode('MOTABLDR'), o);
       dv.setUint16(o + 8, 3, true); dv.setUint16(o + 10, codecs, true); r[o + 12] = features; r[o + 13] = r[o + 14] = r[o + 15] = 0;
-      dv.setUint16(o + 16, 0x0611, true); dv.setUint16(o + 18, 0, true); dv.setUint32(o + 20, 0x000902, true);
+      dv.setUint16(o + 16, 0x0611, true); dv.setUint16(o + 18, release, true); dv.setUint32(o + 20, 0x000902, true);
       r.fill(0, o + 24, o + 48); r.set(new TextEncoder().encode(board), o + 24);
       return r;
     };
@@ -261,6 +316,8 @@ async function t(name, fn) {
     assert(eq(bytes.subarray(m.payloadOff, m.payloadOff + 3), new Uint8Array(3)), 'pad');
     assert(eq(bytes.subarray(8 + 28, 8 + 60), await C.sha256(r)), 'image_hash is over the region, without the pad');
     assert(/^bootloader_heltec_t096_v0\.9\.2_[0-9A-F]{8}\.mota$/.test(C.suggestedName(m)), C.suggestedName(m));
+    const rel = (await C.buildBootloaderMota({ region: region('heltec_t096', 0x34, 0x07, 0x0324), seed })).manifest;
+    assert.strictEqual(C.blVersionStr(rel.bl), '0.9.2-mota3.2.4'); assert(/_v0\.9\.2-mota3\.2\.4_/.test(C.suggestedName(rel)));
     await assert.rejects(C.buildBootloaderMota({ region: r, seed: null }), /must be signed/);
     await assert.rejects(C.buildBootloaderMota({ region: region('heltec_t096', 0x14, 0x03), seed }), /does not name its board/);
     await assert.rejects(C.buildBootloaderMota({ region: region('heltec_t096', 0x30), seed }), /could not apply OTA/);

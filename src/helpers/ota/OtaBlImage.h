@@ -74,7 +74,7 @@ inline BlImageVerdict ota_bl_image_check(const MotaManifest& m, const OtaBlCaps&
   if (c.apply_abi < MOTA_FORMAT_VER || !(c.codec_mask & (1u << CODEC_DETOOLS_INPLACE))
       || !(c.codec_mask & (1u << CODEC_BOOTLOADER)) || !(c.features & MOTA_BL_FEAT_JOURNAL)) return BLI_NOT_OTA;
   if (running_img && memcmp(img, running_img, MOTA_BL_IMAGE_SIZE) == 0) return BLI_SAME;
-  if (!allow_older && c.bl_version && running.bl_version && c.bl_version < running.bl_version) return BLI_OLDER;
+  if (!allow_older && ota_bl_older(c, running)) return BLI_OLDER;
   return BLI_OK;
 }
 
