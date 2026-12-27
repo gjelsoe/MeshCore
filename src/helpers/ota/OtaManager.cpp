@@ -326,6 +326,10 @@ bool OtaManager::oneshot(const uint8_t* mid, bool install, bool trusted_only) {
         && !(_os_active && _os_trusted) && (uint32_t)(_now_ms - _req_at) < OTA_NUDGE_PREEMPT_MS)
       return false;
   }
+  // A nudge for a parked `ota get` / `ota update`: go on with it as the operator asked for it.
+  if (trusted_only && parked() && memcmp(_park_mid, mid, 4) == 0 && _park_req.wanted
+      && !(_park_req.os && _park_req.os_trusted) && (!install || (_park_req.os && _park_req.os_install))
+      && resumeStaged(mid)) return true;
   if (busy && memcmp(_fid, mid, 4) != 0) reset_session();
   memcpy(_os_mid, mid, 4); _os_active = true; _os_install = install; _os_trusted = trusted_only;
   _install_intent = true;
@@ -843,6 +847,21 @@ void OtaManager::handleHave(const uint8_t* m, uint16_t n) {
       _sources[i].have_catalog = true;
   if (_pq_active && memcmp(_pq_seeder, hv.seeder_id, 4) == 0 && memcmp(_pq_digest, hv.set_digest, 4) == 0)
     _pq_active = false;
+  // The parked transfer goes before another image of the same version in an earlier row, which would replace it. A newer
+  // one in the list goes before it, unless an operator asked for the parked one.
+  int back = -1; bool newer = false;
+  for (uint8_t r = 0; r < hv.n_rows && hv.rows && parked(); r++) {
+    const uint8_t* row = hv.rows + (uint32_t)r * OTA_HAVE_ROW_BYTES;
+    CatRow c{}; memcpy(c.mid, row, 4);
+    c.target_id = rd_u32le(row + 4); c.fw_version = rd_u32le(row + 8); c.codec = row[12]; c.flags = row[13];
+    if (!wantRow(c)) continue;
+    if (memcmp(c.mid, _park_mid, 4) == 0) back = r;
+    else if (c.fw_version > _fver && !_park_req.wanted) newer = true;
+  }
+  if (back >= 0 && !newer) {
+    const uint8_t* row = hv.rows + (uint32_t)back * OTA_HAVE_ROW_BYTES;
+    startFetch(row, rd_u32le(row + 4));
+  }
   for (uint8_t r = 0; r < hv.n_rows && hv.rows; r++) {
     const uint8_t* row = hv.rows + (uint32_t)r * OTA_HAVE_ROW_BYTES;
     const uint8_t* mid = row;
@@ -889,13 +908,23 @@ bool OtaManager::wantRow(const CatRow& c) const {
   }
   if (_desired_target) return target == _desired_target;                          // cross-target want (role switch)
   if (parked() && memcmp(mid, _park_mid, 4) == 0) return true;                    // its source is back: go on with it
-  if (_autofetch == AUTOFETCH_OFF) return false;                                  // discover only
+  if (_autofetch == AUTOFETCH_OFF || !_fetch->can_hash_payload()) return false;   // discover only / the operator's folder
   if (_blocked && memcmp(mid, _blocked_mid, 4) == 0) return false;               // rolled back before
   if (fit_refused(mid)) return false;                                             // its manifest didn't fit us
   if (target != _target) return false;                                            // auto-fetch = our own target
   if (_autofetch == AUTOFETCH_SIGNED && !(flags & MFLAG_SIGNED)) return false;    // signed-only policy
-  if (_ftrusted && (_staged_ok || _parked) && !(flags & MFLAG_SIGNED)) return false;   // we hold a trusted one
   return betterThanStaged(c.fw_version, (flags & MFLAG_SIGNED) != 0);   // (signed by whom: see handleManifest)
+}
+
+// Is the mota in the store signed by a key we trust? Asked again after a resume and when `ota key` changed. Not done on
+// the spot: the callers can be deep in a command handler, and the signature check needs a lot of stack on nRF52.
+void OtaManager::refreshTrust() {
+  if (!_retrust) return;
+  _retrust = false;
+  uint8_t mf[MOTA_MFL];
+  _ftrusted = _fetch && _trust && _fetch->can_hash_payload() && _fetch->staged_size() > 8 + MOTA_MFL
+              && _fetch->read(8, mf, MOTA_MFL) && (mf[MOTA_OFF_FLAGS] & MFLAG_SIGNED)
+              && _trust(_trust_ctx, mf, (uint16_t)MOTA_MFL);
 }
 
 // An automatic download that waits for `ota install` is only replaced by a higher version: two motas that both fit
@@ -903,7 +932,8 @@ bool OtaManager::wantRow(const CatRow& c) const {
 // could keep every real update away with a high version number. A parked transfer also gives way to the same version.
 bool OtaManager::betterThanStaged(uint32_t ver, bool trusted) const {
   if (!_parked && (!_staged_ok || _staged_operator || hosting() || blocked(_staged_mid))) return true;   // (other rules)
-  if (trusted && !_ftrusted) return true;
+  if (_parked && _park_req.wanted && ver < _fver) return false;      // the operator asked for a newer one
+  if (trusted != _ftrusted) return trusted;
   return _parked ? ver >= _fver : ver > _fver;
 }
 
@@ -1014,9 +1044,10 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
     OTA_DBG("OTA: auto-fetch would replace a hosted / operator-chosen download -> skipped\n");
     endManifestPhase(IDLE); return;
   }
-  const bool trusted = autoFetching() && (mf[MOTA_OFF_FLAGS] & MFLAG_SIGNED) && _trust && _trust(_trust_ctx, mf, (uint16_t)mfl);
-  if (autoFetching() && ((_ftrusted && !trusted && (_staged_ok || _parked))
-                         || !betterThanStaged(rd_u32le(mf + MOTA_OFF_FWVER), trusted))) {
+  refreshTrust();
+  const bool trusted = (mf[MOTA_OFF_FLAGS] & MFLAG_SIGNED) && _trust && _trust(_trust_ctx, mf, (uint16_t)mfl);
+  const bool park_again = _parked && memcmp(_fid, _park_mid, 4) == 0;      // the parked one itself, from its start
+  if (autoFetching() && !park_again && !betterThanStaged(rd_u32le(mf + MOTA_OFF_FWVER), trusted)) {
     rememberUnfit(OTA_UNFIT_STAGED_BETTER); endManifestPhase(IDLE); return;
   }
   uint32_t payload_size = rd_u32le(mf + MOTA_OFF_PAYLOAD_SIZE);
@@ -1035,7 +1066,10 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
   // placement and refuse an unfittable fetch up front: a FULL payload streams to the inactive slot,
   // a delta's whole container is staged together. (image_size at mf+11, is_full from flags at mf+1.)
   bool is_full = (mf[MOTA_OFF_FLAGS] & MFLAG_FULL) != 0;
-  if (!_fetch->plan_layout(is_full, rd_u32le(mf + MOTA_OFF_IMAGE_SIZE), payload_off, payload_size)) {
+  // The metadata extent too (a flash store pins it, leaves are written all transfer long): begin() gives up what is
+  // in the store.
+  if (!_fetch->set_meta_size(payload_off)
+      || !_fetch->plan_layout(is_full, rd_u32le(mf + MOTA_OFF_IMAGE_SIZE), payload_off, payload_size)) {
     if (autoFetching()) rememberUnfit(0xFF); else endRequest();   // it will not fit next time either
     endManifestPhase(FAILED); return;
   }
@@ -1046,8 +1080,6 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
   if (!_fetch->begin(total)) { if (autoFetching()) rememberUnfit(0xFF); _fstate = FAILED; return; }
   memcpy(_froot, mf + MOTA_OFF_ROOT, OTA_HASH_LEN);   // (only now: a refused probe must not change the root in use)
   _adopt_intact = false;
-  // declare the metadata extent so a flash store can pin it (leaves are written all transfer long)
-  if (!_fetch->set_meta_size(payload_off)) { _fstate = FAILED; return; }
   uint8_t hdr[8];
   memcpy(hdr, MOTA_MAGIC, 4);
   wr_u32le(hdr + 4, total);
@@ -1152,8 +1184,8 @@ void OtaManager::diffStep() {
 bool OtaManager::resumeStaged(const uint8_t* want_mid, bool check_fit) {
   if (!_fetch || _fstate == FETCHING || _fstate == WANT_MANIFEST || store_locked()) return false;
   if (_host_state == HOST_IMPORTING) return false;      // the store is being filled by `ota host`
-  // A parked transfer in our own flash is still open in the store. reopen() must not search for it: it takes the first
-  // container it finds, and that can be an older one whose header the new blocks have not overwritten yet.
+  // A parked transfer in our own flash is still open in the store. reopen() would only find what the last checkpoint
+  // wrote (nothing before the first one), the blocks since then are in RAM.
   // (A folder store has to look at the host's file again.)
   if (parked() && _fetch->can_hash_payload()) {
     if (want_mid && memcmp(want_mid, _park_mid, 4) != 0) return false;
@@ -1199,7 +1231,7 @@ bool OtaManager::resumeStaged(const uint8_t* want_mid, bool check_fit) {
   _adopt_intact = trailer_ok && _have >= bc;
   _probe_refused = false;
   if (_parked) unpark();
-  _fver = m.fw_version; _ftrusted = false;
+  _fver = m.fw_version; _ftrusted = false; _retrust = true;
   clearReassembly(); clearXSlots();
   _loop_last_have = 0; _loop_last_mask = 0;
   OTA_DBG("OTA: RESUME have=%u/%u total=%u\n", (unsigned)_have, (unsigned)bc, (unsigned)total);
@@ -1540,7 +1572,8 @@ void OtaManager::park() {
 
 void OtaManager::unpark() {
   _parked = false;
-  if (_have_desired_mid) return;                   // asked for again just now: that request counts
+  if (_have_desired_mid && memcmp(_desired_mid, _park_mid, 4) == 0) return;   // asked for again just now: that counts
+  clear_oneshot();                                 // (a request for another mota does not pass to this one)
   _install_intent = _park_req.intent;
   if (!_park_req.wanted) return;
   memcpy(_desired_mid, _park_mid, 4); _have_desired_mid = true; _desired_target = _park_req.target; _req_at = _now_ms;
@@ -1730,8 +1763,9 @@ void OtaManager::manifestRetryStep() {
 
 void OtaManager::noteHeardMota(const uint8_t* mid) {
   if (!_fetch || _heard || !trainAware() || store_locked()) return;
+  if (!autoFetching()) return;                       // a request for another mota waits: that one goes first
   const bool mine = parked() && memcmp(_park_mid, mid, 4) == 0;     // someone sends blocks of our parked transfer
-  if (!mine && (_autofetch == AUTOFETCH_OFF || !autoFetching())) return;
+  if (!mine && (_autofetch == AUTOFETCH_OFF || !_fetch->can_hash_payload())) return;
   if (_fstate != IDLE && _fstate != FAILED && !parked()) return;
   if (_heard_any && memcmp(_heard_last, mid, 4) == 0 && (uint32_t)(_now_ms - _heard_last_at) < OTA_HEARD_EVERY_MS) return;
   if (!mine && (blocked(mid) || fit_refused(mid) || serveEntryIndex(mid) >= 0)) return;
@@ -1745,8 +1779,9 @@ void OtaManager::heardMotaStep() {
   if (!_heard || (int32_t)(_now_ms - _heard_at) < 0) return;
   if (trainBusy() && (uint32_t)(_now_ms - _heard_at) < OTA_TRAIN_MAX_PKTS * trainSlotMs()) return;
   _heard = false;
+  if (!autoFetching() || !_fetch) return;
   const bool mine = parked() && memcmp(_park_mid, _heard_mid, 4) == 0;
-  if (!mine && (_autofetch == AUTOFETCH_OFF || !autoFetching())) return;
+  if (!mine && (_autofetch == AUTOFETCH_OFF || !_fetch->can_hash_payload())) return;
   if (_fstate != IDLE && _fstate != FAILED && !parked()) return;
   memcpy(_heard_last, _heard_mid, 4); _heard_last_at = _now_ms; _heard_any = true;
   startFetch(_heard_mid, _target);
@@ -1756,6 +1791,7 @@ void OtaManager::loop() {
   hostNudgeTick();
   runPendingServes();                        // deferred (non-origin) answers whose delay has elapsed
   requestTtlStep();
+  refreshTrust();
   rescanStep();
   parkedStep();
   retryDiscovery();
@@ -1897,12 +1933,13 @@ bool OtaManager::host_import(const uint8_t* mid, const char** err) {
   if (bc != d.block_count || payload_off != d.payload_off || total != d.total_size) { if (err) *err = "bad geometry"; return false; }
   if ((uint64_t)bc * OTA_HASH_LEN > OTA_PROOFGEN_SCRATCH) { if (err) *err = "too large to serve (max 512 blocks)"; return false; }
   bool is_full = (mf[MOTA_OFF_FLAGS] & MFLAG_FULL) != 0;
-  if (!_fetch->plan_layout(is_full, rd_u32le(mf + MOTA_OFF_IMAGE_SIZE), payload_off, payload_size)) {
+  if (!_fetch->set_meta_size(payload_off)
+      || !_fetch->plan_layout(is_full, rd_u32le(mf + MOTA_OFF_IMAGE_SIZE), payload_off, payload_size)) {
     if (err) *err = "does not fit the staging area";
     return false;
   }
   reset_session();                               // ends a previous hosting / re-seed; the store is reused
-  if (!_fetch->begin(total) || !_fetch->set_meta_size(payload_off)) {
+  if (!_fetch->begin(total)) {
     if (err) *err = "the staging area refused it";
     return false;
   }

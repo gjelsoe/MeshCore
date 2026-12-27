@@ -3386,3 +3386,129 @@ TEST(OtaServeMode, ANewNodeOffersDeltasOnly) {
   auto c = std::make_unique<OtaContext>();
   EXPECT_FALSE(c->manager.serve_full());
 }
+
+// ---- after the second check of the parked transfer and of "only replaced by a better one" ----
+namespace {
+void park_at(Pair& r, uint32_t blocks) {                 // the source goes away in the middle of the transfer
+  while (r.node.m.blocksHave() < blocks && r.t < 900000) r.run(100);
+  r.src.on = false; r.run(9000000, 500);
+  ASSERT_TRUE(r.node.m.parked());
+}
+bool odd_is_trusted(void*, const uint8_t* mf, uint16_t) { return mf[MOTA_OFF_FWVER] & 1; }
+struct FolderLike : OtaStoreRam<65536> {
+  int begins = 0;
+  bool can_hash_payload() const override { return false; }
+  bool begin(uint32_t t) override { begins++; return OtaStoreRam<65536>::begin(t); }
+};
+struct RebootStore : OtaStoreRam<65536> { bool reopen() override { return staged_size() != 0; } };
+struct SmallMetaStore : OtaStoreRam<65536> { bool set_meta_size(uint32_t n) override { return n < 400; } };
+}
+
+// `ota update X` waits for X; blocks of the parked A are heard. X keeps the request, and A never gets its install.
+TEST(OtaReview3, AHeardParkedTransferDoesNotTakeOverAnotherRequest) {
+  Pair r; auto a = mota_of(40, 5), x = mota_of(2, 6, 0x01200000u);
+  r.offer(a); park_at(r, 4);
+  r.node.m.oneshot(mid_of(x), true, false); r.run(3000);
+  BusNode s2, c; r.add(s2, 11, 0); r.add(c, 12, SIM_TARGET_ID);
+  s2.m.serve(a.data(), (uint32_t)a.size()); c.m.pull(mid_of(a), SIM_TARGET_ID);
+  r.run(30000);
+  EXPECT_TRUE(r.node.m.oneshot_active()); EXPECT_EQ(0, memcmp(r.node.m.oneshot_mid(), mid_of(x), 4));
+  EXPECT_NE(r.node.state(), OtaManager::FETCHING);
+  s2.m.serve(x.data(), (uint32_t)x.size()); s2.m.announce(); r.run(600000);
+  EXPECT_TRUE(holds(r.node, x)); EXPECT_TRUE(r.node.m.oneshot_install());
+}
+
+TEST(OtaReview3, AResumeByHandDoesNotPassAnotherRequestOn) {
+  Pair r; auto a = mota_of(12, 5);
+  r.offer(a); park_at(r, 4);
+  r.node.m.oneshot(NOBODY, true, false);
+  ASSERT_TRUE(r.node.m.resumeStaged(nullptr));
+  EXPECT_FALSE(r.node.m.oneshot_active());
+  r.src.on = true; r.offer(a); r.run(300000);
+  EXPECT_TRUE(holds(r.node, a)); EXPECT_FALSE(r.node.m.oneshot_active());
+}
+
+TEST(OtaReview3, AutofetchStaysOutOfTheFolder) {
+  auto a = mota_of(12, 5), b = mota_of(3, 6, 0x01130000u);
+  { Pair r; FolderLike f; r.node.m.set_fetch_store(&f);
+    r.offer(a); r.node.m.pull(mid_of(a), SIM_TARGET_ID); park_at(r, 8);
+    const int n = f.begins;
+    r.src.on = true; r.offer(b); r.run(200000);
+    EXPECT_EQ(f.begins, n); EXPECT_FALSE(holds(r.node, b));
+    r.offer(a); r.run(300000); EXPECT_TRUE(holds(r.node, a)); }
+  Pair r; FolderLike f; r.node.m.set_fetch_store(&f);          // a request that finds nothing ends after an hour
+  r.node.m.pull(NOBODY, SIM_TARGET_ID); r.run(1000); r.offer(b); r.run(5000000, 500);
+  EXPECT_EQ(f.begins, 0);
+}
+
+TEST(OtaReview3, AResumedTrustedDownloadIsStillTrusted) {
+  auto a = mota_of(12, 5, 0x01200001u, MFLAG_SIGNED);
+  for (auto worse : {mota_of(3, 6, 0x01100001u, MFLAG_SIGNED), mota_of(3, 7, 0x01F00000u)}) {
+    RebootStore st;
+    { Pair r; r.node.m.set_fetch_store(&st); r.node.m.set_trust_gate(odd_is_trusted, nullptr);
+      r.offer(a); while (r.node.m.blocksHave() < 9) r.run(100); }
+    Pair r; r.node.m.set_fetch_store(&st); r.node.m.set_trust_gate(odd_is_trusted, nullptr);
+    ASSERT_TRUE(r.node.m.resumeStaged(nullptr, true));
+    r.offer(a); r.run(300000); ASSERT_TRUE(holds(r.node, a));
+    r.offer(worse); r.run(300000); EXPECT_TRUE(holds(r.node, a));
+  }
+}
+
+TEST(OtaReview3, AParkedUpdateIsNotReplacedByAnOlderTrustedOne) {
+  for (uint32_t ver : {0x01200001u, 0x01200000u}) {            // the requested one: trusted, not trusted
+    Pair r; r.node.m.set_trust_gate(odd_is_trusted, nullptr);
+    auto a = mota_of(12, 5, ver, MFLAG_SIGNED), old = mota_of(3, 6, 0x01100001u, MFLAG_SIGNED);
+    r.offer(a); r.node.m.oneshot(mid_of(a), true, false); park_at(r, 10);
+    r.src.on = true; r.offer(old); r.run(100000);
+    EXPECT_TRUE(r.node.m.parked());
+    r.offer(a); r.run(300000); EXPECT_TRUE(holds(r.node, a)); EXPECT_TRUE(r.node.m.oneshot_install());
+  }
+}
+
+TEST(OtaReview3, TheParkedTransferGoesBeforeTheSameVersionInAnEarlierRow) {
+  Pair r; auto a = mota_of(12, 5), full = mota_of(40, 6, 0x01120000u, MFLAG_FULL, SIM_TARGET_ID, CODEC_FULL);
+  r.src.m.serve(full.data(), (uint32_t)full.size()); r.folder.add(a.data(), (uint32_t)a.size()); r.src.m.add_source(&r.folder);
+  r.node.m.pull(mid_of(a), SIM_TARGET_ID, false, true); park_at(r, 11);
+  r.src.on = true; r.src.m.announce(); r.run(60000);
+  EXPECT_TRUE(holds(r.node, a));
+  // a newer one in the list goes first, when it is listed first
+  Pair n; auto b = mota_of(3, 7, 0x01130000u);
+  n.offer(a); park_at(n, 4);
+  n.src.m.serve(b.data(), (uint32_t)b.size()); n.folder.add(a.data(), (uint32_t)a.size()); n.src.m.add_source(&n.folder);
+  n.src.on = true; n.src.m.announce(); n.run(300000);
+  EXPECT_TRUE(holds(n.node, b));
+  // and when only another image of that version is left, that one is taken
+  Pair q; q.offer(a); park_at(q, 4); q.src.on = true; q.offer(full); q.run(900000);
+  EXPECT_TRUE(holds(q.node, full));
+}
+
+TEST(OtaReview3, ANewSignerKeyLetsARefusedUpdateIn) {
+  static bool known; known = false;
+  Pair r; r.node.m.set_trust_gate([](void*, const uint8_t* mf, uint16_t) { return known || (mf[MOTA_OFF_FWVER] & 1); }, nullptr);
+  auto a = mota_of(2, 5, 0x01120001u, MFLAG_SIGNED), b = mota_of(2, 6, 0x01200000u, MFLAG_SIGNED);
+  r.offer(a); r.run(60000); ASSERT_TRUE(holds(r.node, a));
+  r.offer(b); r.run(60000); ASSERT_TRUE(holds(r.node, a));
+  known = true; r.node.m.trust_changed(); r.run(60000);
+  EXPECT_TRUE(holds(r.node, b));
+}
+
+TEST(OtaReview3, ANudgeKeepsWhatTheOperatorAskedForWhileParked) {
+  Pair r; auto a = mota_of(12, 5, 0x01120000u, MFLAG_SIGNED); r.node.m.set_push(OtaManager::PUSH_TRUSTED);
+  r.offer(a); r.node.m.oneshot(mid_of(a), true, false); park_at(r, 4);
+  r.src.on = true; r.src.m.send_nudge(PUB6, mid_of(a), false); r.run(300000);
+  EXPECT_TRUE(holds(r.node, a)); EXPECT_TRUE(r.node.m.oneshot_install()); EXPECT_FALSE(r.node.m.oneshot_trusted_only());
+  // a parked `ota get` does not install: the nudge's own install request counts
+  Pair g; g.node.m.set_push(OtaManager::PUSH_TRUSTED);
+  g.offer(a); g.node.m.pull(mid_of(a), SIM_TARGET_ID); park_at(g, 4);
+  g.src.on = true; g.src.m.send_nudge(PUB6, mid_of(a), true); g.run(300000);
+  EXPECT_TRUE(holds(g.node, a)); EXPECT_TRUE(g.node.m.oneshot_install()); EXPECT_TRUE(g.node.m.oneshot_trusted_only());
+}
+
+TEST(OtaReview3, AMotaWithTooManyLeavesDoesNotCostTheFinishedDownload) {
+  Pair r; SmallMetaStore st; r.node.m.set_fetch_store(&st);
+  auto a = mota_of(4, 5), b = mota_of(40, 6, 0x01200000u);
+  r.offer(a); r.run(100000); ASSERT_TRUE(holds(r.node, a));
+  r.offer(b); r.run(100000);
+  std::vector<uint8_t> f(a.size());
+  EXPECT_TRUE(st.read(0, f.data(), (uint32_t)f.size()) && f == a); EXPECT_TRUE(r.node.m.fit_refused(mid_of(b)));
+}

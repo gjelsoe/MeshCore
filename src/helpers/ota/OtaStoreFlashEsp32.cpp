@@ -4,7 +4,6 @@
 
 #include "OtaDebug.h"
 #include "OtaByteIO.h"          // align_up / align_down (flash-sector geometry)
-#include "MotaContainer.h"      // mota_parse_manifest (reopen: rebuild geometry from the staged manifest)
 #include <string.h>
 #include <stdlib.h>             // malloc/free (the meta buffer is sized per fetch)
 #include "esp_ota_ops.h"        // esp_ota_get_next_update_partition (the inactive A/B slot)
@@ -77,6 +76,17 @@ bool OtaStoreFlashEsp32::begin(uint32_t total_size) {
   memset(_trailer, 0xFF, sizeof(_trailer));
   _pay_open = false; _pay_sec = 0; _pay_max_sec = 0; _pay_any = false; _flushed = false;
   _io_ok = true;
+  // Older containers in the slot are given up now. A smaller one lies higher, so reopen() would find it before the
+  // new one after a reboot, and the new download would start over.
+  uint32_t scanned = 0;
+  for (uint32_t o = align_down(_psize - SEC, SEC); ; o -= SEC) {
+    uint32_t total, payload_off; uint8_t mbuf[256]; MotaManifest m;
+    if (header_at(o, total, payload_off, mbuf, m)) {
+      OTA_DBG("OTA esp32: wipe old container header @ slot+%u\n", (unsigned)o);
+      if (esp_partition_erase_range(_part, o, SEC) != ESP_OK) _io_ok = false;
+    }
+    if (o == 0 || ++scanned >= SCAN_SECTORS) break;
+  }
   return true;
 }
 
@@ -210,42 +220,45 @@ void OtaStoreFlashEsp32::discard() {
   clear();
 }
 
+// Is there a container header at slot offset `o`: magic, plausible total, a manifest that parses and adds up to it?
+// `m` points into `mbuf`.
+bool OtaStoreFlashEsp32::header_at(uint32_t o, uint32_t& total, uint32_t& payload_off, uint8_t (&mbuf)[256],
+                                   MotaManifest& m) const {
+  uint8_t hb[8];
+  if (esp_partition_read(_part, o, hb, 8) != ESP_OK || memcmp(hb, MOTA_MAGIC, 4) != 0) return false;
+  total = rd_u32le(hb + 4);
+  if (total < 13 || total > _psize) return false;
+  uint32_t mread = total - 8; if (mread > sizeof(mbuf)) mread = sizeof(mbuf);
+  if (esp_partition_read(_part, o + 8, mbuf, mread) != ESP_OK || !mota_parse_manifest(mbuf, mread, m)) return false;
+  uint32_t mfl = (uint32_t)(m.approval - m.manifest_start) + 4;
+  payload_off = 8 + mfl + m.block_count * OTA_HASH_LEN;
+  return (uint64_t)payload_off + m.payload_size + 5 == total;
+}
+
 bool OtaStoreFlashEsp32::reopen() {
   if (!acquire() || _psize < SEC) return false;
-  uint8_t hb[8];
   // the meta/container is staged at the BOTTOM of the slot, so scan upward from there; cap the scan (a
   // miss just means "fetch fresh"). 128 sectors (512 KB) covers any full image's meta + typical deltas.
   uint32_t scanned = 0;
   for (uint32_t o = align_down(_psize - SEC, SEC); ; o -= SEC) {
-    if (esp_partition_read(_part, o, hb, 8) == ESP_OK && memcmp(hb, MOTA_MAGIC, 4) == 0) {
-      uint32_t total = rd_u32le(hb + 4);
-      if (total >= 13 && total <= _psize) {
-        uint8_t mbuf[256]; uint32_t mread = total - 8; if (mread > sizeof(mbuf)) mread = sizeof(mbuf);
-        MotaManifest m;
-        if (esp_partition_read(_part, o + 8, mbuf, mread) == ESP_OK && mota_parse_manifest(mbuf, mread, m)) {
-          uint32_t mfl = (uint32_t)(m.approval - m.manifest_start) + 4;
-          uint32_t payload_off = 8 + mfl + m.block_count * OTA_HASH_LEN;
-          if ((uint64_t)payload_off + m.payload_size + 5 == total) {
-            if (layout(m.is_full(), m.image_size, payload_off, m.payload_size) && _meta_part == o) {                 // geometry agrees AND magic is where we'd place meta
-              free(_meta); _meta = (uint8_t*)malloc(_meta_flush);
-              if (!_meta) { _total = 0; return false; }
-              if (esp_partition_read(_part, _meta_part, _meta, _meta_flush) != ESP_OK) {
-                free(_meta); _meta = nullptr; _total = 0; return false; }
-              // delta trailer: load what flash holds (0xFF until the first finalize) so the manager can tell a
-              // finalized container from an unfinished one; a full image keeps its trailer in _meta
-              if (_full || esp_partition_read(_part, _write_start + (_total - 5), _trailer, sizeof(_trailer)) != ESP_OK)
-                memset(_trailer, 0xFF, sizeof(_trailer));
-              _pay_open = false; _pay_sec = 0; _flushed = false; _io_ok = true;
-              _pay_any = true;
-              _pay_max_sec = (_pay_part0 + _pay_size + SEC) / SEC;   // treat all payload sectors as seen -> RMW preserves committed blocks
-              OTA_DBG("OTA esp32: reopen %s total=%u meta_part=%u\n", _full ? "FULL" : "DELTA", (unsigned)total, (unsigned)o);
-              return true;
-            }
-          }
-        }
-      }
+    uint32_t total, payload_off; uint8_t mbuf[256]; MotaManifest m;
+    if (header_at(o, total, payload_off, mbuf, m)
+        && layout(m.is_full(), m.image_size, payload_off, m.payload_size) && _meta_part == o) {   // magic is where we'd place meta
+      free(_meta); _meta = (uint8_t*)malloc(_meta_flush);
+      if (!_meta) { _total = 0; return false; }
+      if (esp_partition_read(_part, _meta_part, _meta, _meta_flush) != ESP_OK) {
+        free(_meta); _meta = nullptr; _total = 0; return false; }
+      // delta trailer: load what flash holds (0xFF until the first finalize) so the manager can tell a
+      // finalized container from an unfinished one; a full image keeps its trailer in _meta
+      if (_full || esp_partition_read(_part, _write_start + (_total - 5), _trailer, sizeof(_trailer)) != ESP_OK)
+        memset(_trailer, 0xFF, sizeof(_trailer));
+      _pay_open = false; _pay_sec = 0; _flushed = false; _io_ok = true;
+      _pay_any = true;
+      _pay_max_sec = (_pay_part0 + _pay_size + SEC) / SEC;   // treat all payload sectors as seen -> RMW preserves committed blocks
+      OTA_DBG("OTA esp32: reopen %s total=%u meta_part=%u\n", _full ? "FULL" : "DELTA", (unsigned)total, (unsigned)o);
+      return true;
     }
-    if (o == 0 || ++scanned >= 128) break;
+    if (o == 0 || ++scanned >= SCAN_SECTORS) break;
   }
   return false;
 }

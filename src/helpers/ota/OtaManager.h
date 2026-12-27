@@ -399,6 +399,8 @@ public:
   void set_manifest_gate(ManifestGate fn, void* ctx) { _gate = fn; _gate_ctx = ctx; }
   // Trust only (signature + allowlist, no base check): `ota host` keeps a mota built for OTHER nodes.
   void set_trust_gate(ManifestGate fn, void* ctx) { _trust = fn; _trust_ctx = ctx; }
+  // `ota key add|rm`: what the store holds, and what was refused because of it, are judged again (next tick).
+  void trust_changed() { _retrust = true; forgetUnfit(OTA_UNFIT_STAGED_BETTER); _rescan = true; }
   // Automatic fetches (autofetch): "can this node use this image?" — checked on the manifest, before any block.
   // A refused mid is remembered (a few) so a neighbour that keeps advertising it does not trigger a refetch.
   // The check may say why with note_fit_reason() (a FitVerdict, OtaFit.h) before it returns false.
@@ -797,7 +799,8 @@ private:
   bool       _staged_operator = false;              // ... fetched on an operator request (pull / update / nudge)
   uint8_t    _staged_mid[4] = {0,0,0,0};
   uint32_t   _fver = 0;                             // version of the fetch in progress / in the store
-  bool       _ftrusted = false;                     // ... an automatic one: signed by a key we trust (`ota key`)
+  bool       _ftrusted = false;                     // ... signed by a key we trust (`ota key`)
+  bool       _retrust = false;                      // _ftrusted is out of date: refreshTrust()
   const OtaStore* _locked = nullptr;                // set_locked_store()
   bool       _rescan = false;                       // rescanStep() at the next tick
   uint32_t   _req_at = 0;                           // when _desired_mid was last asked for
@@ -917,6 +920,7 @@ private:
   void     heardMotaStep();
   void     manifestRetryStep();
   void     rememberUnfit(uint8_t why);      // the manifest just read: autofetch leaves this mota alone from now on
+  void     refreshTrust();
   bool     autoFetching() const { return !_have_desired_mid && !_desired_target && !_os_active; }
   bool     _heard = false;                  // _heard_mid waits for _heard_at
   uint8_t  _heard_mid[4] = {0}, _heard_last[4] = {0};

@@ -604,7 +604,8 @@ be needlessly slow and centralized. Mitigations (all in `OtaManager`, reusing th
   on when an `OTA_HAVE` lists the mota again or its `OTA_DATA` is heard; besides beacons, the node asks its known sources
   after 1, 2, 4 ... 24 h. Waiting for its own airtime share does not count. While parked, the normal policy applies to
   everything else (an operator's request is set aside and restored on resume); autofetch replaces the parked transfer
-  only with the same or a higher version, or with one signed by a trusted key if the parked one is not.
+  only with the same or a higher version, or with one signed by a trusted key if the parked one is not (an operator's
+  parked transfer never with a lower version). Autofetch does not use a host folder as its store.
 - **Refused or superseded.** When autofetch refuses a manifest it looks through the catalog for another row that fits. A
   completed automatic download is only replaced by a higher version or, first of all, by a mota whose signer is trusted
   if its own is not. A request (`ota get`, `ota update`, nudge) whose manifest never arrives ends after 1 h

@@ -192,6 +192,7 @@ void Mesh::loop() {
       }
     }
     if (oc.apply_pending) {
+      oc.manager.set_locked_store(&oc.fetch_store);   // no new download may overwrite it before the reboot
       if (oc.apply_at == 0) {
         oc.apply_at = futureMillis(1500);
         oc.apply_hard = futureMillis(15000);

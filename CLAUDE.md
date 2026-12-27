@@ -105,6 +105,7 @@ Offline, the same sources build with g++ + googletest (see `[env:native]` `build
 `platformio.ini` for the list; compile `detools.c` and `lzma/LzmaDec.c` as C). Suites:
 `test_ota_core` (transfer, swarm, fragment trains, nudge, host, tail, serve modes, airtime, folder link, fastlane),
 `test_ota_store_esp32` (the ESP32 slot store on a RAM partition, `test/mocks/esp_partition.h`),
+`test_ota_store_nrf52` (the nRF52 staging store on RAM mapped at the flash addresses, Linux only),
 `test_ota_blimage` (bootloader images), `test_ota_flashplan` (nRF52 layout),
 `test_ota_lzma` (unwrap vectors from `tools/mota/gen_lzma_vectors.py`).
 
@@ -144,14 +145,21 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   leave the target set: any image for it was then fetched, with autofetch off and without the fit check.
 - A nudge does not interrupt a live `ota get` / `ota update`; a request whose manifest never comes expires (nudge 10 min,
   operator 1 h).
+- Flash stores: `begin()` wipes the header of every older container. A smaller one lies higher, `reopen()` found it first,
+  and an interrupted larger download started over after a reboot.
 - ESP32 store: a refused `plan_layout()` changes nothing. `set_locked_store()`: no fetch into the rollback slot while the
   boot guard's trial runs; boot resume and `host_adopt` wait for its end.
 - `rescanStep()`: after a refused manifest the rest of the catalog is tried (the unfit list is as long as the catalog).
 - `park()`: a transfer without a source stops after 30 unanswered requests, keeps its blocks, goes on when offered again.
-  It resumes from RAM, not through `reopen()`, which may find an older container in the slot.
+  It resumes from RAM, not through `reopen()` (that only knows the last checkpoint).
 - `ota update <mid>` / a nudge takes this board's bootloader image at the first try and nothing for another target.
 - nRF52 autofetch skips full images. A waiting automatic download is only replaced by a better one (`betterThanStaged()`:
   trusted signer first, then version).
+- Second check of the two above: a request for another mota never passes to the parked one, nor its install consent;
+  a nudge does not weaken a parked operator request; in a catalog reply the parked mota goes before the same version, a
+  newer one before it. Autofetch never writes into a folder store (`can_hash_payload()`). Trust of what the store holds
+  is judged again after a resume and after `ota key add|rm` (`refreshTrust()`, at the tick: needs stack).
+  `set_meta_size()` is asked before `begin()`. While an approved install waits for its reboot the store is locked.
 - Train and serve windows are start + duration (a signed deadline looked valid again after 25 to 50 quiet days).
 
 ## Changes 2026-12-23 (host-tested only)
@@ -222,9 +230,10 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
 
 ## Open items
 
-- `reopen()` takes the first container it finds from the end of the slot. An older, smaller one can hide an interrupted
-  larger download, which then starts over after a reboot. Idea: wipe the old header in the stores' `begin()`.
-
+- Autofetch looks at the catalog again only when a beacon digest changes or after a refusal, not after a finished
+  download: a newer mota listed behind the one it took waits until then.
+- A waiting download whose install was refused still keeps out another build of the same version (`ota cancel` helps).
+  Without a version (0) nothing replaces it automatically either.
 - A host cannot install the mota it hosts (`ota install` refuses; `ota host drop` clears it).
 - `host_mid` stays in prefs after hosting ends on its own (harmless: adopt re-verifies; cleared by
   `ota drop` / `ota host drop`).

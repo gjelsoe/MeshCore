@@ -83,7 +83,16 @@ bool OtaStoreFlashNrf52::begin(uint32_t total_size) {
   _flushed = false;
   OTA_DBG("OTA flash: begin total=%u start=%08x app_end=%08x\n",
           (unsigned)total_size, (unsigned)start, (unsigned)app_end);
-  return true;                      // no pre-erase: each page is erased by its own (single) flush
+  // Older containers in the staging area are given up now. A smaller one lies higher, so reopen() would find it
+  // before the new one after a reboot, and the new download would start over. Normally one page erase (~85 ms).
+  const uint32_t top = mota_nrf52_stage_top();
+  for (uint32_t p = align_down(top - PG, PG); p >= app_end; p -= PG) {
+    if (!container_at(p, app_end, base, top)) continue;
+    OTA_DBG("OTA flash: wipe old container header @ %08x\n", (unsigned)p);
+    flash_nrf5x_write(p, _meta_page, PG);      // all 0xFF here
+    flash_nrf5x_flush();
+  }
+  return true;                      // no other pre-erase: each page is erased by its own (single) flush
 }
 
 bool OtaStoreFlashNrf52::write(uint32_t offset, const uint8_t* d, uint32_t len) {
@@ -148,6 +157,14 @@ void OtaStoreFlashNrf52::discard() {
   clear();
 }
 
+// Does a container start at page `start`: magic, and placed exactly where begin() would have staged it?
+bool OtaStoreFlashNrf52::container_at(uint32_t start, uint32_t app_end, uint32_t base, uint32_t top) const {
+  const uint8_t* p = (const uint8_t*)(uintptr_t)start;
+  uint32_t want;
+  return memcmp(p, MOTA_MAGIC, 4) == 0 && mota_nrf52_stage_plan(rd_u32le(p + 4), app_end, want, base, top)
+      && want == start;
+}
+
 bool OtaStoreFlashNrf52::reopen() {
   const uint32_t base = mota_nrf52_app_base();
   SelfFwInfo fi;
@@ -155,11 +172,9 @@ bool OtaStoreFlashNrf52::reopen() {
   const uint32_t app_end = base + fi.image_len;
   const uint32_t top = mota_nrf52_stage_top();
   for (uint32_t start = align_down(top - PG, PG); start >= app_end; start -= PG) {
+    if (!container_at(start, app_end, base, top)) continue;
     const uint8_t* p = (const uint8_t*)(uintptr_t)start;
-    if (memcmp(p, MOTA_MAGIC, 4) != 0) continue;
-    uint32_t total = rd_u32le(p + 4);
-    uint32_t want;   // must be valid + placed exactly where begin() would have staged it (same bounds fn)
-    if (!mota_nrf52_stage_plan(total, app_end, want, base, top) || want != start) continue;
+    const uint32_t total = rd_u32le(p + 4);
     _write_start = start;
     _total = total;
     memcpy(_meta_page, p, PG);                  // load page 0 (header+manifest+leaves) into RAM to continue

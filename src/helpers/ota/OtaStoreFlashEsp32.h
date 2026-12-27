@@ -3,6 +3,7 @@
 #if defined(ESP32_PLATFORM) && defined(OTA_FLASH_STORE)
 
 #include "OtaStore.h"
+#include "MotaContainer.h"     // MotaManifest (reopen/begin: check a header found in the slot)
 #include "esp_partition.h"
 
 // Persistent flash-backed OtaStore for ESP32 (A/B). Stages the received `.mota` in the INACTIVE OTA
@@ -40,6 +41,7 @@ namespace ota {
 
 class OtaStoreFlashEsp32 : public OtaStore {
   static const uint32_t SEC = 4096;          // ESP32 NOR flash erase unit
+  static const uint32_t SCAN_SECTORS = 128;  // how far up from the end of the slot a container header is looked for
 
   const esp_partition_t* _part = nullptr;    // inactive OTA slot (acquired in plan_layout/begin)
   uint32_t _psize = 0;                       // slot size
@@ -74,6 +76,7 @@ class OtaStoreFlashEsp32 : public OtaStore {
 
   bool acquire();                            // resolve the inactive slot (idempotent)
   bool layout(bool full, uint32_t image_size, uint32_t meta_bytes, uint32_t pay_size);   // compute + set the placement
+  bool header_at(uint32_t o, uint32_t& total, uint32_t& payload_off, uint8_t (&mbuf)[256], MotaManifest& m) const;
   uint32_t pay_part(uint32_t L) const { return _pay_part0 + (L - _pay_log0); }   // payload slot offset
   bool in_trailer(uint32_t L) const { return L >= _total - 5; }
   uint32_t run(uint32_t pos, uint32_t remain) const;   // bytes from `pos` that stay in one region+sector

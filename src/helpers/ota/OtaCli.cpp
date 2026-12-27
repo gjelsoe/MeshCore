@@ -784,11 +784,11 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     const char* p = rest;
     if (strncmp(p, "add ", 4) == 0) {
       uint8_t pub[32];
-      if (mesh::Utils::fromHex(pub, 32, p + 4) && c.allow.add(pub)) { c.config_dirty = true; strcpy(reply, "OK key added (saved)"); }
+      if (mesh::Utils::fromHex(pub, 32, p + 4) && c.allow.add(pub)) { c.config_dirty = true; c.manager.trust_changed(); strcpy(reply, "OK key added (saved)"); }
       else strcpy(reply, "ERR key");
     } else if (strncmp(p, "rm ", 3) == 0 || strncmp(p, "remove ", 7) == 0) {
       uint8_t pub[32]; const char* h = p + (p[0] == 'r' && p[1] == 'm' ? 3 : 7);
-      if (mesh::Utils::fromHex(pub, 32, h) && c.allow.remove(pub)) { c.config_dirty = true; strcpy(reply, "OK removed (saved)"); }
+      if (mesh::Utils::fromHex(pub, 32, h) && c.allow.remove(pub)) { c.config_dirty = true; c.manager.trust_changed(); strcpy(reply, "OK removed (saved)"); }
       else strcpy(reply, "ERR");
     } else {                                              // bare `ota key` (or `key list`) -> show them
       int n = snprintf(reply, 160, "trusted signer keys (%u):", (unsigned)c.allow.count());
