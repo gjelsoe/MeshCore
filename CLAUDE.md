@@ -106,6 +106,7 @@ Offline, the same sources build with g++ + googletest (see `[env:native]` `build
 `test_ota_core` (transfer, swarm, fragment trains, nudge, host, tail, serve modes, airtime, folder link, fastlane),
 `test_ota_store_esp32` (the ESP32 slot store on a RAM partition, `test/mocks/esp_partition.h`),
 `test_ota_store_nrf52` (the nRF52 staging store on RAM mapped at the flash addresses, Linux only),
+`test_ota_bootguard` (the ESP32 rollback of an update on trial),
 `test_ota_blimage` (bootloader images), `test_ota_flashplan` (nRF52 layout),
 `test_ota_lzma` (unwrap vectors from `tools/mota/gen_lzma_vectors.py`).
 
@@ -180,6 +181,9 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
 - Bootloader journal from mota3.2.4: magic `MJN2`, written last, one word per step (nRF52840 nWRITE = 2). `MJNL` is ignored.
 - ESP32 boot guard: an update that reset before the core marked it valid (slot state ABORTED) counts as failed. It looked
   like a USB flash, so a repeated nudge or autofetch could install it again.
+- ESP32 boot guard: firmware flashed over USB into the trial slot (app0) is recognised by the SHA-256 at the end of the
+  ESP image and ends the trial; it could be rolled back. The digest has its own NVS key: `st` must keep its size, older
+  firmware drops a longer one (and with it the rollback mark).
 
 ## Changes 2026-12-23 (host-tested only)
 

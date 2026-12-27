@@ -20,6 +20,7 @@ namespace {
 
 const char* BG_NS  = "mota_bg";   // NVS namespace
 const char* BG_KEY = "st";        // single blob (written rarely: arm, each trial boot, confirm/rollback)
+const char* BG_KEY_ID = "id";     // TrialId. A key of its own: older firmware must still be able to read `st`
 const uint8_t BG_VER = 1;
 
 struct BgState {
@@ -34,6 +35,9 @@ struct BgState {
   char    prev[17];       // partition label we came from (fallback)
   char    next[17];       // partition label under trial
 };
+
+// Which image is on trial. Used only if `mid` is the pending trial's (older firmware arms without writing this).
+struct TrialId { uint8_t mid[4]; uint8_t digest[32]; };
 
 BgState g_st;
 bool    g_loaded = false;
@@ -59,6 +63,50 @@ bool save() {
   bool ok = nvs_set_blob(h, BG_KEY, &g_st, sizeof(g_st)) == ESP_OK && nvs_commit(h) == ESP_OK;
   nvs_close(h);
   return ok;
+}
+
+// The SHA-256 that esptool appends to an ESP image: header (24 bytes), segments (8-byte header + data each), padding
+// up to a checksum byte that ends a 16-byte block, digest. Reads only the headers. False if there is none.
+bool image_digest(const esp_partition_t* p, uint8_t out[32]) {
+  uint8_t h[24];
+  if (!p || esp_partition_read(p, 0, h, sizeof h) != ESP_OK) return false;
+  if (h[0] != 0xE9 || h[1] == 0 || h[1] > 16 || h[23] != 1) return false;   // magic, segment count, hash_appended
+  uint32_t off = sizeof h;
+  for (uint8_t i = 0; i < h[1]; i++) {
+    uint8_t s[8];
+    if (off > p->size - sizeof s || esp_partition_read(p, off, s, sizeof s) != ESP_OK) return false;
+    const uint32_t len = (uint32_t)s[4] | ((uint32_t)s[5] << 8) | ((uint32_t)s[6] << 16) | ((uint32_t)s[7] << 24);
+    off += sizeof s;
+    if (len > p->size - off) return false;
+    off += len;
+  }
+  off = (off + 16) & ~(uint32_t)15;
+  return off <= p->size - 32 && esp_partition_read(p, off, out, 32) == ESP_OK;
+}
+
+void save_trial_id(const esp_partition_t* next) {
+  TrialId id;
+  memcpy(id.mid, g_st.mid, 4);
+  nvs_handle_t h;
+  if (nvs_open(BG_NS, NVS_READWRITE, &h) != ESP_OK) return;
+  if (image_digest(next, id.digest)) nvs_set_blob(h, BG_KEY_ID, &id, sizeof id);
+  else nvs_erase_key(h, BG_KEY_ID);
+  nvs_commit(h);
+  nvs_close(h);
+}
+
+// True only if `run` certainly holds another image than the one put on trial there.
+bool other_image(const esp_partition_t* run) {
+  static const uint8_t none[4] = {0};
+  TrialId id;
+  size_t len = sizeof id;
+  nvs_handle_t h;
+  if (nvs_open(BG_NS, NVS_READONLY, &h) != ESP_OK) return false;
+  const bool ok = nvs_get_blob(h, BG_KEY_ID, &id, &len) == ESP_OK && len == sizeof id;
+  nvs_close(h);
+  if (!ok || memcmp(id.mid, none, 4) == 0 || memcmp(id.mid, g_st.mid, 4) != 0) return false;
+  uint8_t d[32];
+  return image_digest(run, d) && memcmp(d, id.digest, sizeof d) != 0;
 }
 
 void finish(uint8_t result) {
@@ -111,7 +159,8 @@ void bootguard_arm(const uint8_t* mid) {
   if (mid) memcpy(g_st.mid, mid, 4); else memset(g_st.mid, 0, 4);
   strncpy(g_st.prev, run->label, sizeof(g_st.prev) - 1);  g_st.prev[sizeof(g_st.prev) - 1] = 0;
   strncpy(g_st.next, boot->label, sizeof(g_st.next) - 1); g_st.next[sizeof(g_st.next) - 1] = 0;
-  save();
+  save();                  // first: the trial also works without its id
+  save_trial_id(boot);
 }
 
 bool g_booted = false;   // on_boot runs once (static ctor + Mesh::begin fallback)
@@ -140,6 +189,9 @@ void bootguard_on_boot() {
     finish(back_on_prev ? BG_RB_BOOTLOADER : BG_NONE);
     return;
   }
+  // Someone flashed other firmware over USB into the trial slot (a normal USB flash writes app0 and selects it): it is
+  // not on trial, and a rollback would remove it.
+  if (other_image(run)) { finish(BG_NONE); return; }
   if (g_st.boots >= OTA_BOOTGUARD_MAX_BOOTS) {   // used up its boots without reaching confirmation
     do_rollback(BG_RB_CRASHLOOP);
     return;                                       // only if rollback failed
