@@ -810,6 +810,7 @@ private:
   // The operator's request it belongs to. Set aside, so that meanwhile the normal policy applies and a nudge or
   // another request cannot spoil it.
   struct ParkedRequest { bool wanted, os, os_install, os_trusted, intent; uint32_t target; } _park_req = {};
+  bool       _park_offered = false, _park_next = false;   // listed next to a newer one that goes first
   uint32_t   _park_at = 0, _park_wait = 0;
   void       endManifestPhase(FetchState st);       // manifest refused / never arrived (see probe_refused)
   HostState  _host_state = HOST_NONE;

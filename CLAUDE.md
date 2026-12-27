@@ -155,8 +155,9 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
 - nRF52 autofetch skips full images. A waiting automatic download is only replaced by a better one (`betterThanStaged()`:
   trusted signer first, then version).
 - Second check of the two above: a request for another mota never passes to the parked one, nor its install consent;
-  a nudge does not weaken a parked operator request; in a catalog reply the parked mota goes before the same version, a
-  newer one before it. Autofetch never writes into a folder store (`can_hash_payload()`). Trust of what the store holds
+  a nudge neither weakens an operator request nor adds install to one, `ota update` takes over a nudge for the same mota;
+  in a catalog reply the newest mota goes first, in any row order, then the parked one (at once if the newer is refused,
+  `_park_offered`), then the same version. Autofetch never writes into a folder store (`can_hash_payload()`). Trust of what the store holds
   is judged again after a resume and after `ota key add|rm` (`refreshTrust()`, at the tick: needs stack).
   `set_meta_size()` is asked before `begin()`. While an approved install waits for its reboot the store is locked.
 - Train and serve windows are start + duration (a signed deadline looked valid again after 25 to 50 quiet days).
@@ -247,6 +248,8 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   download: a newer mota listed behind the one it took waits until then.
 - A waiting download whose install was refused still keeps out another build of the same version (`ota cancel` helps).
   Without a version (0) nothing replaces it automatically either.
+- `ota update <mid> fetch` (do not install) is forgotten when, after the download, a nudge for another mid arrives: with
+  `autoinstall` on, a signed mota from a trusted signer is then installed.
 - A host cannot install the mota it hosts (`ota install` refuses; `ota host drop` clears it).
 - `host_mid` stays in prefs after hosting ends on its own (harmless: adopt re-verifies; cleared by
   `ota drop` / `ota host drop`).

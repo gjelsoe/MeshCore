@@ -3471,12 +3471,6 @@ TEST(OtaReview3, TheParkedTransferGoesBeforeTheSameVersionInAnEarlierRow) {
   r.node.m.pull(mid_of(a), SIM_TARGET_ID, false, true); park_at(r, 11);
   r.src.on = true; r.src.m.announce(); r.run(60000);
   EXPECT_TRUE(holds(r.node, a));
-  // a newer one in the list goes first, when it is listed first
-  Pair n; auto b = mota_of(3, 7, 0x01130000u);
-  n.offer(a); park_at(n, 4);
-  n.src.m.serve(b.data(), (uint32_t)b.size()); n.folder.add(a.data(), (uint32_t)a.size()); n.src.m.add_source(&n.folder);
-  n.src.on = true; n.src.m.announce(); n.run(300000);
-  EXPECT_TRUE(holds(n.node, b));
   // and when only another image of that version is left, that one is taken
   Pair q; q.offer(a); park_at(q, 4); q.src.on = true; q.offer(full); q.run(900000);
   EXPECT_TRUE(holds(q.node, full));
@@ -3511,4 +3505,112 @@ TEST(OtaReview3, AMotaWithTooManyLeavesDoesNotCostTheFinishedDownload) {
   r.offer(b); r.run(100000);
   std::vector<uint8_t> f(a.size());
   EXPECT_TRUE(st.read(0, f.data(), (uint32_t)f.size()) && f == a); EXPECT_TRUE(r.node.m.fit_refused(mid_of(b)));
+}
+
+// The source comes back and lists more than the parked mota, in any order.
+static void list(Pair& r, std::vector<const std::vector<uint8_t>*> rows) {
+  r.src.m.serve(rows[0]->data(), (uint32_t)rows[0]->size());
+  for (size_t i = 1; i < rows.size(); i++) r.folder.add(rows[i]->data(), (uint32_t)rows[i]->size());
+  if (rows.size() > 1) r.src.m.add_source(&r.folder);
+  r.src.on = true; r.src.m.announce();
+}
+
+TEST(OtaReview3, ANewerOneGoesBeforeTheParkedTransferInAnyOrder) {
+  auto a = mota_of(12, 5), same = mota_of(3, 7), n = mota_of(3, 6, 0x01130000u), n2 = mota_of(3, 8, 0x01140000u);
+  typedef std::vector<const std::vector<uint8_t>*> Rows;
+  for (const Rows& rows : {Rows{&n2, &a}, Rows{&a, &n2}, Rows{&same, &n2, &a}, Rows{&same, &a, &n2}, Rows{&a, &n2, &n}}) {
+    Pair r; r.offer(a); park_at(r, 4);
+    list(r, rows); r.run(600000);
+    EXPECT_TRUE(holds(r.node, n2));
+  }
+}
+
+TEST(OtaReview3, AParkedTransferGoesOnAtOnceWhenTheNewerOneIsRefused) {
+  auto a = mota_of(12, 5), n = mota_of(3, 6, 0x01130000u), n2 = mota_of(3, 8, 0x01140000u);
+  { Pair r; r.offer(a); park_at(r, 4);                                          // both newer ones do not fit
+    memcpy(g_only_fit, mid_of(a), 4); r.node.m.set_fit_check(fit_only, nullptr);
+    list(r, {&n, &a, &n2}); r.run(300000);
+    EXPECT_TRUE(holds(r.node, a)); }
+  { Pair r; r.offer(a); park_at(r, 4);                                          // the newest does not fit, the other does
+    memcpy(g_only_fit, mid_of(n), 4); r.node.m.set_fit_check(fit_only, nullptr);
+    list(r, {&a, &n, &n2}); r.run(300000);
+    EXPECT_TRUE(holds(r.node, n)); }
+}
+
+// The newer one is refused while an operator's request waits: the parked one must not take that request over.
+TEST(OtaReview3, AParkedTransferOfferedWithANewerOneLeavesALaterRequestAlone) {
+  auto a = mota_of(12, 5), n = mota_of(3, 6, 0x01130000u);
+  Pair r; r.offer(a); park_at(r, 4);
+  memcpy(g_only_fit, mid_of(a), 4); r.node.m.set_fit_check(fit_only, nullptr);
+  list(r, {&a, &n});
+  for (int i = 0; i < 600000 && !r.node.m.fit_refused(mid_of(n)); i += 10) r.run(10, 10);
+  ASSERT_TRUE(r.node.m.fit_refused(mid_of(n))); ASSERT_TRUE(r.node.m.parked());
+  r.node.m.oneshot(NOBODY, true, false); r.run(60000);
+  EXPECT_TRUE(r.node.m.oneshot_active()); EXPECT_EQ(0, memcmp(r.node.m.oneshot_mid(), NOBODY, 4));
+  EXPECT_TRUE(r.node.m.parked());
+}
+
+// `ota update <mid> fetch` = do not install. A nudge does not change that with the operator's rights.
+TEST(OtaReview3, ANudgeDoesNotAddInstallToAnOperatorsFetch) {
+  auto a = mota_of(12, 5);                                                      // not signed
+  for (bool park : {false, true}) {
+    Pair r; r.node.m.set_push(OtaManager::PUSH_TRUSTED);
+    r.offer(a); r.node.m.oneshot(mid_of(a), false, false);
+    if (park) { park_at(r, 4); r.src.on = true; r.src.m.send_nudge(PUB6, mid_of(a), false); }
+    r.run(5000);
+    r.src.m.send_nudge(PUB6, mid_of(a), true); r.run(300000);
+    EXPECT_TRUE(holds(r.node, a));
+    EXPECT_FALSE(r.node.m.oneshot_install()) << "park=" << park;
+  }
+  Pair p; p.node.m.set_push(OtaManager::PUSH_TRUSTED);                          // also as the first nudge after parking
+  p.offer(a); p.node.m.oneshot(mid_of(a), false, false); park_at(p, 4);
+  p.src.on = true; p.src.m.send_nudge(PUB6, mid_of(a), true); p.run(300000);
+  EXPECT_TRUE(holds(p.node, a)); EXPECT_FALSE(p.node.m.oneshot_install());
+}
+
+// Anyone can send a nudge first: `ota update` for the same mota must then still have the operator's rights.
+TEST(OtaReview3, AnOperatorsUpdateTakesOverANudgeForTheSameMota) {
+  auto a = mota_of(12, 5);                                                      // not signed: a nudge alone may not fetch it
+  Pair r; r.node.m.oneshot(mid_of(a), false, true); r.run(1000);
+  ASSERT_TRUE(r.node.m.oneshot(mid_of(a), true, false));
+  r.offer(a); r.run(300000);
+  EXPECT_TRUE(holds(r.node, a)); EXPECT_TRUE(r.node.m.oneshot_install()); EXPECT_FALSE(r.node.m.oneshot_trusted_only());
+  Pair f; f.node.m.oneshot(mid_of(a), true, true); f.node.m.oneshot(mid_of(a), false, false);   // `ota update <mid> fetch`
+  EXPECT_FALSE(f.node.m.oneshot_install());
+}
+
+TEST(OtaReview3, TheParkedTransferIsRememberedWhenAnotherSourceListsItMeanwhile) {
+  auto a = mota_of(12, 5), n = mota_of(3, 6, 0x01130000u);
+  Pair r; r.offer(a); park_at(r, 4);
+  memcpy(g_only_fit, mid_of(a), 4); r.node.m.set_fit_check(fit_only, nullptr);
+  auto have = [&](const std::vector<uint8_t>& c, uint32_t ver, const char* who) {
+    uint8_t w[OTA_HAVE_ROW_BYTES] = {0};
+    memcpy(w, mid_of(c), 4); wr_u32le(w + 4, SIM_TARGET_ID); wr_u32le(w + 8, ver); w[12] = CODEC_DETOOLS_SEQUENTIAL;
+    HaveMsg h{}; memcpy(h.seeder_id, who, 4); h.frag_total = 1; h.n_rows = 1; h.rows = w;
+    uint8_t b[255]; uint16_t len = encode_have(b, sizeof(b), h);
+    r.node.m.on_message(b, len);
+  };
+  r.src.m.serve(n.data(), (uint32_t)n.size()); r.folder.add(a.data(), (uint32_t)a.size()); r.src.m.add_source(&r.folder);
+  r.src.on = true;
+  have(n, 0x01130000u, "srcB"); ASSERT_EQ(r.node.state(), OtaManager::WANT_MANIFEST);
+  have(a, 0x01120000u, "srcC"); r.run(300000);
+  EXPECT_TRUE(r.node.m.fit_refused(mid_of(n))); EXPECT_TRUE(holds(r.node, a));
+}
+
+// A newer mota that is listed but never sent holds the parked transfer up once, not at every catalog reply.
+TEST(OtaReview3, ANewerOneThatNeverComesDoesNotStarveTheParkedTransfer) {
+  auto a = mota_of(12, 5);
+  Pair r; r.offer(a); park_at(r, 4);
+  r.src.on = true;                                          // answers for A; the catalog below comes from someone else
+  uint8_t rows[2 * OTA_HAVE_ROW_BYTES] = {0};
+  for (int i = 0; i < 2; i++) {
+    uint8_t* w = rows + i * OTA_HAVE_ROW_BYTES;
+    memcpy(w, i ? mid_of(a) : NOBODY, 4); wr_u32le(w + 4, SIM_TARGET_ID); wr_u32le(w + 8, i ? 0x01120000u : 0x01130000u);
+    w[12] = CODEC_DETOOLS_SEQUENTIAL;
+  }
+  HaveMsg h{}; memcpy(h.seeder_id, "else", 4); h.frag_total = 1; h.n_rows = 2; h.rows = rows;
+  uint8_t b[255]; uint16_t n = encode_have(b, sizeof(b), h);
+  ASSERT_TRUE(n); r.node.m.on_message(b, n);
+  r.run(3000000);                                           // giving up on the newer one takes about 40 min here
+  EXPECT_TRUE(holds(r.node, a));
 }

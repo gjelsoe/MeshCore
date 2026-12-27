@@ -309,7 +309,9 @@ bool OtaManager::oneshot(const uint8_t* mid, bool install, bool trusted_only) {
   for (uint8_t i = 0; i < _n_cat; i++)                          // known to be for another role or board
     if (memcmp(_catalog[i].mid, mid, 4) == 0 && !oneshotTargetOk(_catalog[i].target_id)) return false;
   if (_os_active && memcmp(_os_mid, mid, 4) == 0) {             // same request again: refresh + re-drive it
-    _os_install = _os_install || install; _req_at = _now_ms;
+    if (!trusted_only && _os_trusted) { _os_trusted = false; _os_install = install; }   // the operator takes a nudge over
+    else if (!trusted_only || _os_trusted) _os_install = _os_install || install;   // (a nudge adds none to an operator's)
+    _req_at = _now_ms;
     if (!busy) { queryAll(); if (_fstate != COMPLETE) startFetch(mid, _target); }
     return true;
   }
@@ -328,7 +330,7 @@ bool OtaManager::oneshot(const uint8_t* mid, bool install, bool trusted_only) {
   }
   // A nudge for a parked `ota get` / `ota update`: go on with it as the operator asked for it.
   if (trusted_only && parked() && memcmp(_park_mid, mid, 4) == 0 && _park_req.wanted
-      && !(_park_req.os && _park_req.os_trusted) && (!install || (_park_req.os && _park_req.os_install))
+      && !(_park_req.os && _park_req.os_trusted) && (!install || _park_req.os)
       && resumeStaged(mid)) return true;
   if (busy && memcmp(_fid, mid, 4) != 0) reset_session();
   memcpy(_os_mid, mid, 4); _os_active = true; _os_install = install; _os_trusted = trusted_only;
@@ -816,10 +818,18 @@ void OtaManager::requestTtlStep() {
 void OtaManager::rescanStep() {
   if (!_rescan || fetchBusy() || store_locked()) return;
   _rescan = false;
-  for (uint8_t i = 0; i < _n_cat; i++) {
+  // A newer mota was tried before the parked one that was offered with it, and refused: other newer ones, then the parked
+  // one. `direct`: it was not refused but never came, trying it again now would hold the parked one up. A request that
+  // was made meanwhile goes first.
+  const bool offered = _park_offered && parked() && autoFetching(), direct = offered && _park_next;
+  _park_offered = _park_offered && offered; _park_next = false;
+  for (uint8_t i = 0; i < _n_cat && !direct; i++) {
+    if (offered && _catalog[i].fw_version <= _fver) continue;
     if (parked() && memcmp(_catalog[i].mid, _park_mid, 4) == 0) continue;   // only when someone offers it again
     if (wantRow(_catalog[i])) { startFetch(_catalog[i].mid, _catalog[i].target_id); return; }
   }
+  _park_offered = false;
+  if (offered) startFetch(_park_mid, _target);
 }
 
 void OtaManager::sendQuery(const uint8_t* seeder, const uint8_t* digest, uint32_t filter_target) {
@@ -848,18 +858,19 @@ void OtaManager::handleHave(const uint8_t* m, uint16_t n) {
   if (_pq_active && memcmp(_pq_seeder, hv.seeder_id, 4) == 0 && memcmp(_pq_digest, hv.set_digest, 4) == 0)
     _pq_active = false;
   // The parked transfer goes before another image of the same version in an earlier row, which would replace it. A newer
-  // one in the list goes before it, unless an operator asked for the parked one.
-  int back = -1; bool newer = false;
+  // one in the list goes before both, the newest first, unless an operator asked for the parked one.
+  int back = -1, newer = -1; uint32_t nver = _fver;
   for (uint8_t r = 0; r < hv.n_rows && hv.rows && parked(); r++) {
     const uint8_t* row = hv.rows + (uint32_t)r * OTA_HAVE_ROW_BYTES;
     CatRow c{}; memcpy(c.mid, row, 4);
     c.target_id = rd_u32le(row + 4); c.fw_version = rd_u32le(row + 8); c.codec = row[12]; c.flags = row[13];
     if (!wantRow(c)) continue;
     if (memcmp(c.mid, _park_mid, 4) == 0) back = r;
-    else if (c.fw_version > _fver && !_park_req.wanted) newer = true;
+    else if (c.fw_version > nver && !_park_req.wanted) { newer = r; nver = c.fw_version; }
   }
-  if (back >= 0 && !newer) {
-    const uint8_t* row = hv.rows + (uint32_t)back * OTA_HAVE_ROW_BYTES;
+  if (back >= 0 || newer >= 0) {
+    _park_offered = back >= 0 && newer >= 0;                  // refused? then the parked one after all (rescanStep)
+    const uint8_t* row = hv.rows + (uint32_t)(newer >= 0 ? newer : back) * OTA_HAVE_ROW_BYTES;
     startFetch(row, rd_u32le(row + 4));
   }
   for (uint8_t r = 0; r < hv.n_rows && hv.rows; r++) {
@@ -890,6 +901,9 @@ void OtaManager::handleHave(const uint8_t* m, uint16_t n) {
     c.target_id = target; c.fw_version = fwver; c.codec = codec; c.flags = flags; c.last_ms = _now_ms;
     if (have_count > c.have_max) c.have_max = have_count;             // best-known progress among sources
     if (wantRow(c)) startFetch(mid, target);
+    // another source lists the parked one while a newer one is asked for: remember it for rescanStep()
+    else if (_parked && _fstate == WANT_MANIFEST && memcmp(mid, _park_mid, 4) == 0 && memcmp(_fid, _park_mid, 4) != 0)
+      _park_offered = true;
   }
 }
 
@@ -1561,7 +1575,7 @@ void OtaManager::fetchRetryStep() {
 void OtaManager::park() {
   _fetch->checkpoint();
   clearReassembly(); clearXSlots(); _first_req_pending = false;
-  memcpy(_park_mid, _fid, 4); _parked = true; _fstate = PAUSED;
+  memcpy(_park_mid, _fid, 4); _parked = true; _park_offered = _park_next = false; _fstate = PAUSED;
   _park_req = {_have_desired_mid, _os_active, _os_install, _os_trusted, _install_intent, _desired_target};
   clear_oneshot(); _install_intent = false;
   _park_at = _now_ms; _park_wait = OTA_PARK_QUERY_MS;
@@ -1571,7 +1585,7 @@ void OtaManager::park() {
 }
 
 void OtaManager::unpark() {
-  _parked = false;
+  _parked = false; _park_offered = false;
   if (_have_desired_mid && memcmp(_desired_mid, _park_mid, 4) == 0) return;   // asked for again just now: that counts
   clear_oneshot();                                 // (a request for another mota does not pass to this one)
   _install_intent = _park_req.intent;
@@ -1888,7 +1902,9 @@ void OtaManager::endManifestPhase(FetchState st) {
   _fstate = st;
   if (_parked) {
     memcpy(_probe_mid, _fid, 4); _probe_refused = true;
-    memcpy(_fid, _park_mid, 4); _fstate = PAUSED; return;
+    memcpy(_fid, _park_mid, 4); _fstate = PAUSED;
+    if (_park_offered && !_rescan && autoFetching()) _park_next = _rescan = true;       // not a remembered refusal: do not try it again now
+    return;
   }   // the parked transfer is still in the store
   if (!_staged_ok) return;                       // (also set for a download too large to re-seed)
   memcpy(_probe_mid, _fid, 4); _probe_refused = true;
