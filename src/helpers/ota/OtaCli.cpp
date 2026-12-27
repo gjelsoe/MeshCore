@@ -394,6 +394,7 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     if (c.manager.host_state() != OtaManager::HOST_NONE) c.manager.host_drop();
     if (c.host_set()) { memset(c.host_mid, 0, 4); c.config_dirty = true; }
     c.manager.reset_session(); c.manager.want(0); c.manager.want_mid(nullptr); c.manager.clear_oneshot();
+    c.manager.forget_fetch_only();
     c.manager.set_fetch_store(&c.fetch_store);   // revert to the default flash store (a folder pull switched it)
     c.fetch_store.discard(); c.serving = false; c.serve_expected = 0; c.session_started_ms = 0;   // also in flash
     snprintf(reply, 160, "OK dropped session (was %c mid=%s) and erased the staged copy; slot free for a new pull",

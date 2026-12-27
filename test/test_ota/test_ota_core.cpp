@@ -3614,3 +3614,74 @@ TEST(OtaReview3, ANewerOneThatNeverComesDoesNotStarveTheParkedTransfer) {
   r.run(3000000);                                           // giving up on the newer one takes about 40 min here
   EXPECT_TRUE(holds(r.node, a));
 }
+
+// `ota update <mid> fetch`, downloaded and waiting. A nudge, for whatever mota, does not make it installable.
+TEST(OtaReview3, DownloadOnlyIsRememberedWhenOtherNudgesArrive) {
+  auto a = mota_of(4, 5, 0x01120000u, MFLAG_SIGNED), n = mota_of(3, 6, 0x01130000u);
+  for (int probing = 0; probing < 2; probing++) {
+    Pair r; r.node.m.set_push(OtaManager::PUSH_TRUSTED);
+    r.offer(a); r.node.m.oneshot(mid_of(a), false, false); r.run(100000);
+    ASSERT_TRUE(holds(r.node, a)); EXPECT_TRUE(r.node.m.fetch_only());
+    r.node.m.oneshot(NOBODY, true, true); r.run(5000);                          // a nudge for a mota that nobody has
+    ASSERT_TRUE(holds(r.node, a)); EXPECT_TRUE(r.node.m.fetch_only());
+    if (probing) {                                                              // ... but someone lists it: asked for
+      uint8_t w[OTA_HAVE_ROW_BYTES] = {0};
+      memcpy(w, NOBODY, 4); wr_u32le(w + 4, SIM_TARGET_ID); wr_u32le(w + 8, 0x01130000u);
+      w[12] = CODEC_DETOOLS_SEQUENTIAL; w[13] = MFLAG_SIGNED;
+      HaveMsg h{}; memcpy(h.seeder_id, "else", 4); h.frag_total = 1; h.n_rows = 1; h.rows = w;
+      uint8_t b[255]; uint16_t len = encode_have(b, sizeof(b), h); r.node.m.on_message(b, len);
+      ASSERT_EQ(r.node.state(), OtaManager::WANT_MANIFEST);
+      r.run(OTA_NUDGE_PREEMPT_MS + 1000); ASSERT_EQ(r.node.state(), OtaManager::WANT_MANIFEST);
+    } else r.run(1200000);                                                      // ... and its request has expired
+    r.src.m.send_nudge(PUB6, mid_of(a), true); r.run(100000);                    // a nudge for this one, with install
+    ASSERT_TRUE(holds(r.node, a)); EXPECT_TRUE(r.node.m.fetch_only()); EXPECT_FALSE(r.node.m.oneshot_install());
+    r.src.m.send_nudge(PUB6, mid_of(a), true); r.run(5000);
+    EXPECT_TRUE(r.node.m.fetch_only()); EXPECT_FALSE(r.node.m.oneshot_install());
+    r.node.m.oneshot(mid_of(a), true, false);                                   // `ota update <mid>`: now it may
+    EXPECT_FALSE(r.node.m.fetch_only()); EXPECT_TRUE(r.node.m.oneshot_install());
+  }
+}
+
+TEST(OtaReview3, DownloadOnlyEndsWithTheDownload) {
+  auto a = mota_of(4, 5), b = mota_of(3, 6, 0x01130000u);
+  Pair r; r.offer(a); r.node.m.oneshot(mid_of(a), false, true); r.run(1000);     // a nudge without install
+  r.node.m.oneshot(mid_of(a), false, false); r.run(100000); ASSERT_TRUE(r.node.m.fetch_only());
+  r.offer(b); r.node.m.pull(mid_of(b), SIM_TARGET_ID); r.run(100000);            // `ota get` of another one
+  ASSERT_TRUE(holds(r.node, b)); EXPECT_FALSE(r.node.m.fetch_only());
+  Pair n; auto s = mota_of(4, 5, 0x01120000u, MFLAG_SIGNED);                     // only a nudge said so: a nudge may lift it
+  n.offer(s); n.node.m.oneshot(mid_of(s), false, true); n.run(100000); ASSERT_TRUE(n.node.m.fetch_only());
+  n.node.m.oneshot(mid_of(s), true, true);
+  EXPECT_FALSE(n.node.m.fetch_only()); EXPECT_TRUE(n.node.m.oneshot_install());
+  n.node.m.oneshot(mid_of(s), false, false); EXPECT_TRUE(n.node.m.fetch_only());  // the operator overrules the nudge
+  n.node.m.forget_fetch_only(); n.node.m.clear_oneshot(); EXPECT_FALSE(n.node.m.fetch_only());   // `ota cancel`
+}
+
+// The held mota is still in flash after a session that ended, and is adopted again. Nothing on the way may lift it.
+TEST(OtaReview3, DownloadOnlySurvivesOtherSessionsAndAnInterruptedDownload) {
+  static const uint8_t N1[4] = {0xDE, 0xAD, 1, 1}, N2[4] = {0xDE, 0xAD, 1, 2};
+  auto a = mota_of(12, 5, 0x01120000u, MFLAG_SIGNED);
+  for (bool finished : {true, false}) for (bool operators : {true, false}) {
+    Pair r; RebootStore st; r.node.m.set_fetch_store(&st);
+    r.offer(a); r.node.m.oneshot(mid_of(a), false, false);
+    if (finished) { r.run(300000); ASSERT_TRUE(holds(r.node, a)); }
+    else { while (r.node.m.blocksHave() < 5) r.run(100); r.src.on = false; r.run(OTA_NUDGE_PREEMPT_MS + 5000); }
+    r.node.m.oneshot(N1, true, !operators); r.node.m.reset_session();            // one that is probed and replaced
+    r.node.m.oneshot(N2, !operators, !operators); r.run(5000000, 500);            // ... by one that never comes either
+    r.src.on = true;
+    r.node.m.oneshot(mid_of(a), true, true); r.offer(a); r.run(300000);          // a nudge for the first one, with install
+    ASSERT_TRUE(holds(r.node, a)) << finished << operators;
+    EXPECT_TRUE(r.node.m.fetch_only()); EXPECT_FALSE(r.node.m.oneshot_install());
+    r.node.m.clear_oneshot(); EXPECT_TRUE(r.node.m.fetch_only());
+  }
+}
+
+TEST(OtaReview3, TheOperatorsLastWordOnInstallingCounts) {
+  auto a = mota_of(12, 5);
+  Pair r; r.offer(a); r.node.m.oneshot(mid_of(a), true, false); r.run(5000);
+  r.node.m.oneshot(mid_of(a), false, false); r.run(300000);
+  ASSERT_TRUE(holds(r.node, a)); EXPECT_TRUE(r.node.m.fetch_only()); EXPECT_FALSE(r.node.m.oneshot_install());
+  for (uint8_t i = 1; i <= 3; i++) { uint8_t m[4] = {0xDE, 0xAD, 2, i}; r.node.m.oneshot(m, false, false); }
+  EXPECT_TRUE(r.node.m.fetch_only()) << "remembered next to the others";
+  r.node.m.oneshot(mid_of(a), true, false);
+  EXPECT_FALSE(r.node.m.fetch_only()); EXPECT_TRUE(r.node.m.oneshot_install());
+}

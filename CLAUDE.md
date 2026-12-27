@@ -160,6 +160,9 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   `_park_offered`), then the same version. Autofetch never writes into a folder store (`can_hash_payload()`). Trust of what the store holds
   is judged again after a resume and after `ota key add|rm` (`refreshTrust()`, at the tick: needs stack).
   `set_meta_size()` is asked before `begin()`. While an approved install waits for its reboot the store is locked.
+- `ota update <mid> fetch` (do not install) is kept per mota (`holdBack()`, the last 4): a nudge for another mid overwrote
+  the request, and `autoinstall` then installed it. Only the operator lifts it: `ota update <mid>`, or `ota cancel`
+  (forgets all of them); `ota install` installs in spite of it.
 - Train and serve windows are start + duration (a signed deadline looked valid again after 25 to 50 quiet days).
 
 ## Push page + bootloader review 2026-12-27 (host-tested only)
@@ -250,8 +253,8 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   download: a newer mota listed behind the one it took waits until then.
 - A waiting download whose install was refused still keeps out another build of the same version (`ota cancel` helps).
   Without a version (0) nothing replaces it automatically either.
-- `ota update <mid> fetch` (do not install) is forgotten when, after the download, a nudge for another mid arrives: with
-  `autoinstall` on, a signed mota from a trusted signer is then installed.
+- What `ota update <mid> fetch` said (`fetch_only()`) is RAM only: after a reboot, autofetch + `autoinstall` may adopt and
+  install the same mota.
 - A host cannot install the mota it hosts (`ota install` refuses; `ota host drop` clears it).
 - `host_mid` stays in prefs after hosting ends on its own (harmless: adopt re-verifies; cleared by
   `ota drop` / `ota host drop`).

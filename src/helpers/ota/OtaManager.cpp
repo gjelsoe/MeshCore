@@ -303,14 +303,27 @@ void OtaManager::serveManifestNow(const uint8_t* mid, uint16_t want_mask) {
   }
 }
 
+// The operator's last word on installing `mid`.
+void OtaManager::holdBack(const uint8_t* mid, bool hold) {
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < _noinst_n; i++) if (memcmp(_noinst[i], mid, 4) != 0) memmove(_noinst[n++], _noinst[i], 4);
+  if (hold) {
+    if (n == sizeof(_noinst) / 4) { memmove(_noinst[0], _noinst[1], sizeof(_noinst) - 4); n--; }
+    memcpy(_noinst[n++], mid, 4);
+  }
+  _noinst_n = n;
+}
+
 bool OtaManager::oneshot(const uint8_t* mid, bool install, bool trusted_only) {
   if (!mid || !_fetch) return false;
   bool busy = fetchBusy();
   for (uint8_t i = 0; i < _n_cat; i++)                          // known to be for another role or board
     if (memcmp(_catalog[i].mid, mid, 4) == 0 && !oneshotTargetOk(_catalog[i].target_id)) return false;
+  if (!trusted_only) holdBack(mid, !install);
+  else if (heldBack(mid)) install = false;                      // the operator said: download only
   if (_os_active && memcmp(_os_mid, mid, 4) == 0) {             // same request again: refresh + re-drive it
-    if (!trusted_only && _os_trusted) { _os_trusted = false; _os_install = install; }   // the operator takes a nudge over
-    else if (!trusted_only || _os_trusted) _os_install = _os_install || install;   // (a nudge adds none to an operator's)
+    if (!trusted_only) { _os_trusted = false; _os_install = install; }   // the operator's last word counts
+    else if (_os_trusted) _os_install = _os_install || install;          // (a nudge adds none to an operator's)
     _req_at = _now_ms;
     if (!busy) { queryAll(); if (_fstate != COMPLETE) startFetch(mid, _target); }
     return true;

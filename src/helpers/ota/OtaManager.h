@@ -522,6 +522,13 @@ public:
   // when crossing repeaters. Default OTA_HOP_LIMIT_DEFAULT. Set via `ota config hops`.
   void set_max_hops(uint8_t h) { _max_hops = h; }
   uint8_t max_hops() const { return _max_hops; }
+  // The finished download was asked for with `fetch` (`ota update <mid> fetch`, a nudge without install): it waits for
+  // `ota install`. What the operator said is kept per mota (RAM), so no later request, nudge or resume changes it: only
+  // the operator does, with `ota update <mid>` or `ota cancel` (all of them). `ota install` installs in spite of it.
+  bool fetch_only() const {
+    return _fstate == COMPLETE && (heldBack(_fid) || (_os_active && !_os_install && memcmp(_os_mid, _fid, 4) == 0));
+  }
+  void forget_fetch_only() { _noinst_n = 0; }         // `ota cancel`
   bool fetched_is_signed() const { return (_fflags & MFLAG_SIGNED) != 0; }  // flags of the fetched manifest
 
   // This node's id (pubkey[0:4]), stamped into adverts we send so receivers can count distinct seeders.
@@ -798,6 +805,13 @@ private:
   bool       _staged_ok = false;                    // the store holds a verified COMPLETE container (_staged_mid)
   bool       _staged_operator = false;              // ... fetched on an operator request (pull / update / nudge)
   uint8_t    _staged_mid[4] = {0,0,0,0};
+  uint8_t    _noinst[4][4] = {};                      // `ota update <mid> fetch`: not to be installed, oldest first
+  uint8_t    _noinst_n = 0;
+  bool       heldBack(const uint8_t* mid) const {
+    for (uint8_t i = 0; i < _noinst_n; i++) if (memcmp(_noinst[i], mid, 4) == 0) return true;
+    return false;
+  }
+  void       holdBack(const uint8_t* mid, bool hold);
   uint32_t   _fver = 0;                             // version of the fetch in progress / in the store
   bool       _ftrusted = false;                     // ... signed by a key we trust (`ota key`)
   bool       _retrust = false;                      // _ftrusted is out of date: refreshTrust()

@@ -304,8 +304,7 @@ void Mesh::loop() {
     } else if (!_ota_autoinstall_tried && !oc.apply_pending
                && oc.autoinstall == ota::OtaContext::AUTOINSTALL_TRUSTED
                // a targeted fetch-only request (`ota update <mid> fetch`, nudge `fetch`) is not installed here
-               && !(oc.manager.oneshot_active() && !oc.manager.oneshot_install()
-                    && memcmp(oc.manager.fetchManifestId(), oc.manager.oneshot_mid(), 4) == 0)
+               && !oc.manager.fetch_only()
                && oc.manager.fetched_is_signed()
                && !ota::bootguard_pending()                                      // finish the current trial first
                && !ota::bootguard_rejected(oc.manager.fetchManifestId())         // never auto-reinstall a rollback
