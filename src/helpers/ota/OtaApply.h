@@ -13,6 +13,9 @@
 namespace mesh {
 namespace ota {
 
+// Size of the `msg` buffer that every function below may fill.
+static const size_t OTA_APPLY_MSG_MAX = 160;
+
 struct ApplyState {
   bool     manifest_ok = false;
   bool     sig_ok = false;

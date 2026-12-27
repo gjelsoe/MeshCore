@@ -41,6 +41,9 @@ static int hex_prefix(uint8_t* out, int n, const char* s) {
   return 2 * n;
 }
 
+// The inactive slot holds the firmware the boot guard would go back to (ESP32): nothing is downloaded over it.
+static const char* const TRIAL_ERR = "ERR new firmware still on trial (about 10 min): `ota boot ok` confirms it now";
+
 static char fstate_char(OtaManager::FetchState s) {
   switch (s) {
     case OtaManager::IDLE: return 'I';
@@ -168,7 +171,8 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
       unsigned have = (unsigned)c.manager.blocksHave(), tot = (unsigned)c.manager.blocksTotal();
       unsigned pct = tot ? (unsigned)((uint64_t)have * 100 / tot) : 0;
       unsigned age = c.session_started_ms ? (unsigned)((millis() - c.session_started_ms) / 1000) : 0;
-      snprintf(dl, sizeof dl, "download: %s %u/%u (%u%%) id=%s %us", state_word(fs), have, tot, pct, midhx, age);
+      snprintf(dl, sizeof dl, "download: %s %u/%u (%u%%) id=%s %us",
+               c.manager.parked() ? "paused (nobody offers it)" : state_word(fs), have, tot, pct, midhx, age);
       if (c.manager.blocksShared()) {      // blocks that came for free: a neighbour fetched them, we listened
         size_t l = strlen(dl);
         snprintf(dl + l, sizeof dl - l, " shared:%u", (unsigned)c.manager.blocksShared());
@@ -184,10 +188,10 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
         snprintf(dl + l, sizeof dl - l, " fastlane:%s", fl_state_word(c.fastlane.state()));
       }
       // a silent auto-install (nudge / autoinstall) that was refused: show why instead of the progress line
-      if ((fs == OtaManager::COMPLETE || fs == OtaManager::FAILED) && c.last_refusal[0]) {
+      if ((fs == OtaManager::COMPLETE || fs == OtaManager::FAILED || c.manager.parked()) && c.last_refusal[0]) {
         if (c.manager.probe_refused()) {                 // ANOTHER update was refused; the staged one stands
           char pm[9]; mesh::Utils::toHex(pm, c.manager.probe_mid(), 4);
-          snprintf(dl, sizeof dl, "%s id=%s | %s refused: %.30s", state_word(fs), midhx, pm, c.last_refusal);
+          snprintf(dl, sizeof dl, "%s id=%s | %s refused: %.30s", c.manager.parked() ? "paused" : state_word(fs), midhx, pm, c.last_refusal);
         } else {
           snprintf(dl, sizeof dl, "id=%s refused: %.60s", midhx, c.last_refusal);
         }
@@ -370,6 +374,7 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     uint8_t selmid[4]; uint32_t seltgt = sel->target_id; memcpy(selmid, sel->mid, 4);   // sel may move on reset
     OtaStore* store; const char* dname;
     if (strncmp(dst, "flash", 5) == 0) {
+      if (bootguard_pending()) { strcpy(reply, TRIAL_ERR); return true; }
       store = &c.fetch_store; c.fetch_store.clear(); dname = "flash"; validate = false;   // seed lives in the folder
     } else if (strncmp(dst, "folder", 6) == 0) {
       if (!c.folder_dest) { strcpy(reply, "ERR no folder connected (run motatool serve --tcp/--serial)"); return true; }
@@ -528,6 +533,12 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     if (c.apply_pending) { strcpy(reply, "ERR busy applying"); return true; }
     if (c.manager.host_state() == OtaManager::HOST_IMPORTING) {   // the store is being filled right now
       strcpy(reply, "ERR busy importing a hosted .mota (`ota host` shows progress; `ota host drop` cancels)"); return true; }
+    if (bootguard_pending()) { strcpy(reply, TRIAL_ERR); return true; }
+    for (uint8_t k = 0; k < c.manager.catalogCount(); k++) {
+      const OtaManager::CatRow* h = c.manager.catalogRow(k);
+      if (memcmp(h->mid, mid, 4) == 0 && !c.manager.oneshotTargetOk(h->target_id)) {
+        strcpy(reply, "ERR that update is for another role or board (`ota get <#> flash` fetches it anyway)"); return true; }
+    }
     c.manager.set_fetch_store(&c.fetch_store);
     if (!c.manager.oneshot(mid, install, false)) { strcpy(reply, "ERR could not start (no fetch store?)"); return true; }
     char midhx[9]; mesh::Utils::toHex(midhx, mid, 4);

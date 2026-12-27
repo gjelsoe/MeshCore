@@ -104,6 +104,7 @@ Native OTA tests (no hardware). With PlatformIO and network: `pio test -e native
 Offline, the same sources build with g++ + googletest (see `[env:native]` `build_src_filter` in
 `platformio.ini` for the list; compile `detools.c` and `lzma/LzmaDec.c` as C). Suites:
 `test_ota_core` (transfer, swarm, fragment trains, nudge, host, tail, serve modes, airtime, folder link, fastlane),
+`test_ota_store_esp32` (the ESP32 slot store on a RAM partition, `test/mocks/esp_partition.h`),
 `test_ota_blimage` (bootloader images), `test_ota_flashplan` (nRF52 layout),
 `test_ota_lzma` (unwrap vectors from `tools/mota/gen_lzma_vectors.py`).
 
@@ -134,6 +135,24 @@ Not yet verified on hardware: more than two fetchers, and several holders of the
 (see "Changes 2026-12-23"); bootloader refusals (same again, other board, older / `install force`); power loss during a
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
+
+## Code review 2026-12-27 (host-tested only)
+
+- `msg` buffers for `apply_fetched()` / `ota_apply_*` are `OTA_APPLY_MSG_MAX` (160). They were 100 in `Mesh.cpp`; the
+  success message of a bootloader update is 120.
+- `endRequest()` ends an operator request or nudge completely (target, mid, install intent). A refused `ota get` used to
+  leave the target set: any image for it was then fetched, with autofetch off and without the fit check.
+- A nudge does not interrupt a live `ota get` / `ota update`; a request whose manifest never comes expires (nudge 10 min,
+  operator 1 h).
+- ESP32 store: a refused `plan_layout()` changes nothing. `set_locked_store()`: no fetch into the rollback slot while the
+  boot guard's trial runs; boot resume and `host_adopt` wait for its end.
+- `rescanStep()`: after a refused manifest the rest of the catalog is tried (the unfit list is as long as the catalog).
+- `park()`: a transfer without a source stops after 30 unanswered requests, keeps its blocks, goes on when offered again.
+  It resumes from RAM, not through `reopen()`, which may find an older container in the slot.
+- `ota update <mid>` / a nudge takes this board's bootloader image at the first try and nothing for another target.
+- nRF52 autofetch skips full images. A waiting automatic download is only replaced by a better one (`betterThanStaged()`:
+  trusted signer first, then version).
+- Train and serve windows are start + duration (a signed deadline looked valid again after 25 to 50 quiet days).
 
 ## Changes 2026-12-23 (host-tested only)
 
@@ -202,6 +221,9 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   server and sensor now stop reading at `\r` (one line per pass) like the repeater.
 
 ## Open items
+
+- `reopen()` takes the first container it finds from the end of the slot. An older, smaller one can hide an interrupted
+  larger download, which then starts over after a reboot. Idea: wipe the old header in the stores' `begin()`.
 
 - A host cannot install the mota it hosts (`ota install` refuses; `ota host drop` clears it).
 - `host_mid` stays in prefs after hosting ends on its own (harmless: adopt re-verifies; cleared by

@@ -22,33 +22,38 @@ bool OtaStoreFlashEsp32::acquire() {
   return _part != nullptr;
 }
 
-// Compute the slot placement from _full/_image_size/_meta_bytes/_pay_size (already set). Returns false if
-// it won't fit. Shared by plan_layout (fresh fetch) and reopen (resume) so both derive identical geometry.
-bool OtaStoreFlashEsp32::layout() {
-  uint32_t total = _meta_bytes + _pay_size + 5;
-  if (_full) {
+// Compute the slot placement. Returns false if it won't fit, and then changes nothing: the store may still hold a
+// finished download that is being served (a refused fetch must not move it). Shared by plan_layout (fresh fetch) and
+// reopen (resume) so both derive identical geometry.
+bool OtaStoreFlashEsp32::layout(bool full, uint32_t image_size, uint32_t meta_bytes, uint32_t pay_size) {
+  const uint64_t total = (uint64_t)meta_bytes + pay_size + 5;
+  if (total > _psize) return false;
+  uint32_t write_start, meta_span, meta_flush, meta_part, pay_log0, pay_part0;
+  if (full) {
     // payload streams to slot offset 0 (it IS the image); header+manifest+leaves+trailer persist at the
     // bottom so the container survives a reboot (resume / re-serve).
-    _meta_span    = _meta_bytes;                       // routing boundary: [0,meta) -> RAM meta buffer
-    _meta_flush   = align_up(_meta_bytes + 5, SEC);    // meta + 5-byte trailer, whole sectors
-    if (_meta_flush > OTA_ESP32_META_CAP) return false;
-    uint32_t bottom = align_down(_psize - _meta_flush, SEC);
-    _meta_part  = bottom;
-    _pay_log0   = _meta_bytes; _pay_part0 = 0;
-    _write_start = 0;
-    if (_image_size > bottom) return false;            // image would overrun the bottom meta region
+    meta_span    = meta_bytes;                         // routing boundary: [0,meta) -> RAM meta buffer
+    meta_flush   = align_up(meta_bytes + 5, SEC);      // meta + 5-byte trailer, whole sectors
+    if (meta_flush > OTA_ESP32_META_CAP || meta_flush > _psize) return false;
+    uint32_t bottom = align_down(_psize - meta_flush, SEC);
+    meta_part  = bottom;
+    pay_log0   = meta_bytes; pay_part0 = 0;
+    write_start = 0;
+    if (image_size > bottom || pay_size > bottom) return false;   // image would overrun the bottom meta region
   } else {
     // whole container staged bottom-aligned; the decoded image fills the slot from offset 0.
-    _meta_span  = align_up(_meta_bytes, SEC);          // pin whole sectors covering meta (+ spillover payload)
-    _meta_flush = _meta_span;
-    if (_meta_flush > OTA_ESP32_META_CAP) return false;
-    if (total > _psize) return false;
-    _write_start = align_down(_psize - total, SEC);
-    _meta_part   = _write_start;
-    _pay_log0    = _meta_span; _pay_part0 = _write_start + _meta_span;
-    if (_image_size > _write_start) return false;      // decoded output would overlap the staged container
+    meta_span  = align_up(meta_bytes, SEC);            // pin whole sectors covering meta (+ spillover payload)
+    meta_flush = meta_span;
+    if (meta_flush > OTA_ESP32_META_CAP) return false;
+    write_start = align_down(_psize - (uint32_t)total, SEC);
+    meta_part   = write_start;
+    pay_log0    = meta_span; pay_part0 = write_start + meta_span;
+    if (image_size > write_start) return false;        // decoded output would overlap the staged container
   }
-  _total = total;
+  _full = full; _image_size = image_size; _meta_bytes = meta_bytes; _pay_size = pay_size;
+  _write_start = write_start; _meta_span = meta_span; _meta_flush = meta_flush; _meta_part = meta_part;
+  _pay_log0 = pay_log0; _pay_part0 = pay_part0;
+  _total = (uint32_t)total;
   return true;
 }
 
@@ -56,8 +61,7 @@ bool OtaStoreFlashEsp32::layout() {
 // staged. (See the header for the delta-vs-full layout rationale.)
 bool OtaStoreFlashEsp32::plan_layout(bool is_full, uint32_t image_size, uint32_t payload_off, uint32_t payload_size) {
   if (!acquire()) return false;
-  _full = is_full; _image_size = image_size; _meta_bytes = payload_off; _pay_size = payload_size;
-  bool ok = layout();
+  bool ok = layout(is_full, image_size, payload_off, payload_size);
   OTA_DBG("OTA esp32: plan %s total=%u image=%u meta=%u write_start=%u meta_part=%u ok=%d\n",
           is_full ? "FULL" : "DELTA", (unsigned)_total, (unsigned)image_size, (unsigned)_meta_bytes,
           (unsigned)_write_start, (unsigned)_meta_part, (int)ok);
@@ -222,8 +226,7 @@ bool OtaStoreFlashEsp32::reopen() {
           uint32_t mfl = (uint32_t)(m.approval - m.manifest_start) + 4;
           uint32_t payload_off = 8 + mfl + m.block_count * OTA_HASH_LEN;
           if ((uint64_t)payload_off + m.payload_size + 5 == total) {
-            _full = m.is_full(); _image_size = m.image_size; _meta_bytes = payload_off; _pay_size = m.payload_size;
-            if (layout() && _meta_part == o) {                 // geometry agrees AND magic is where we'd place meta
+            if (layout(m.is_full(), m.image_size, payload_off, m.payload_size) && _meta_part == o) {                 // geometry agrees AND magic is where we'd place meta
               free(_meta); _meta = (uint8_t*)malloc(_meta_flush);
               if (!_meta) { _total = 0; return false; }
               if (esp_partition_read(_part, _meta_part, _meta, _meta_flush) != ESP_OK) {

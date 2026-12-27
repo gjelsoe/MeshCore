@@ -73,7 +73,7 @@ class OtaStoreFlashEsp32 : public OtaStore {
   bool     _io_ok = true;                    // cleared if any flash erase/write/read fails
 
   bool acquire();                            // resolve the inactive slot (idempotent)
-  bool layout();                             // compute placement from _full/_image_size/_meta_bytes/_pay_size
+  bool layout(bool full, uint32_t image_size, uint32_t meta_bytes, uint32_t pay_size);   // compute + set the placement
   uint32_t pay_part(uint32_t L) const { return _pay_part0 + (L - _pay_log0); }   // payload slot offset
   bool in_trailer(uint32_t L) const { return L >= _total - 5; }
   uint32_t run(uint32_t pos, uint32_t remain) const;   // bytes from `pos` that stay in one region+sector

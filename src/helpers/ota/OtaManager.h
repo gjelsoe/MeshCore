@@ -186,6 +186,19 @@ static_assert(OTA_REASM_SLOTS >= 1 && OTA_REASM_SLOTS <= 8, "OTA_REASM_SLOTS mus
 #ifndef OTA_NUDGE_PREEMPT_MS
 #define OTA_NUDGE_PREEMPT_MS 600000UL  // a nudge may replace an operator one-shot that gained no block for this long
 #endif
+#ifndef OTA_REQUEST_TTL_MS
+#define OTA_REQUEST_TTL_MS 3600000UL   // an operator's request (`ota get` / `ota update`) whose manifest never came: dropped
+#endif
+#ifndef OTA_NUDGE_TTL_MS
+#define OTA_NUDGE_TTL_MS 600000UL      // the same for a nudge (nobody vouches for it until the manifest is verified)
+#endif
+#define OTA_UNFIT_STAGED_BETTER 0xFE   // fit_refused(): fits, but the download that waits for `ota install` is better
+#ifndef OTA_PARK_RETRIES
+#define OTA_PARK_RETRIES 30         // block requests in a row without any answer (about an hour): the source is gone,
+#endif                              // so the transfer is parked until its mota is offered again
+#ifndef OTA_PARK_QUERY_MS
+#define OTA_PARK_QUERY_MS 3600000UL    // parked: ask the known sources after 1 h, 2 h, 4 h, ... (at most a day)
+#endif
 // Hosting (`ota host`): copy a .mota for OTHER nodes from an attached folder into the fetch store and serve
 // it as its origin, so the computer that supplied it can be unplugged. The copy runs a few hundred bytes per
 // host_step() (main loop) so the radio keeps being serviced; the host then re-sends the nudges itself.
@@ -221,7 +234,8 @@ static_assert(OTA_REASM_SLOTS >= 1 && OTA_REASM_SLOTS <= 8, "OTA_REASM_SLOTS mus
 
 class OtaManager {
 public:
-  // PAUSED: a folder-destination write failed mid-transfer (the seeder link dropped). Progress is held on
+  // PAUSED: the transfer stands still with its progress kept. Either parked() (see OTA_PARK_RETRIES), or
+  // a folder-destination write failed mid-transfer (the seeder link dropped). Then progress is held on
   // the host; the manager stops requesting and does NOT fall back to RAM/flash. resumeStaged() (called on
   // reconnect) re-STATs the host file, recomputes which blocks are missing, and resumes.
   enum FetchState : uint8_t { IDLE, WANT_MANIFEST, WANT_LEAVES, FETCHING, COMPLETE, FAILED, PAUSED };
@@ -297,7 +311,17 @@ public:
   void announce();
 
   // --- fetch ---  Provide the staging store; fetching starts on a matching OTA_ADV.
-  void set_fetch_store(OtaStore* s) { if (s != _fetch) _staged_ok = false; _fetch = s; }
+  void set_fetch_store(OtaStore* s) {
+    if (s != _fetch) { _staged_ok = false; if (_parked) { _parked = false; _fstate = IDLE; } }   // (they are in the old one)
+    _fetch = s;
+  }
+  // While `s` is the fetch store, nothing is fetched, resumed or imported into it (ESP32: the slot holds the
+  // firmware the boot guard would go back to). A request made meanwhile waits; nullptr lifts the lock.
+  void set_locked_store(const OtaStore* s) {
+    if (_locked && !s) { _rescan = true; _req_at = _now_ms; }
+    _locked = s;
+  }
+  bool store_locked() const { return _fetch && _fetch == _locked; }
 
   // Resume a fetch from a container already persisted in the store (after a reboot). want_mid=nullptr
   // accepts whatever is staged; otherwise only resumes if the staged manifest_id matches. Re-parses the
@@ -318,7 +342,7 @@ public:
   // Pull a SPECIFIC advertised mOTA by manifest_id (e.g. `ota pull <#>` picks the one more peers have),
   // not just any firmware for the target. mid=nullptr clears the filter (accept any mid for the target).
   void want_mid(const uint8_t* mid) {
-    if (mid) { for (int i = 0; i < 4; i++) _desired_mid[i] = mid[i]; _have_desired_mid = true; }
+    if (mid) { for (int i = 0; i < 4; i++) _desired_mid[i] = mid[i]; _have_desired_mid = true; _req_at = _now_ms; }
     else _have_desired_mid = false;
     reDiscover();
   }
@@ -339,13 +363,17 @@ public:
   void queryAll();
 
   // ---- one-shot targeted update (`ota update <mid8>` locally, or an OTA_NUDGE from the mesh) ----
-  // Fetch exactly `mid` for OUR OWN target (never a cross-role image), even if it is not catalogued yet
+  // Fetch exactly `mid` for OUR OWN target or this board's bootloader (never a cross-role image: false if the
+  // catalog says it is one), even if it is not catalogued yet
   // (discovery is driven until it is), and — if `install` — let the host install it once COMPLETE.
   // trusted_only (a nudge): the mota must be SIGNED, and its manifest signature + signer must pass the
   // manifest gate (allowlist) BEFORE a single block is fetched. Admin-issued (`ota update`) skips that gate:
   // the admin command is the consent, exactly like `ota pull` + `ota install`.
   bool oneshot(const uint8_t* mid, bool install, bool trusted_only);
   bool oneshot_active() const { return _os_active; }
+  // Target id of a bootloader image for this board (nRF52 with a bootloader that installs them); 0 = none.
+  void set_bootloader_target(uint32_t t) { _bl_target = t; }
+  bool oneshotTargetOk(uint32_t t) const { return !_target || t == _target || (_bl_target && t == _bl_target); }
   // The current fetch was started by an operator (`ota update`, a nudge, `ota get` to flash), not by autofetch.
   bool operator_fetch() const { return _os_active || _install_intent; }
   // This node holds the whole mota (own firmware, folder, hosted or completed download) and can serve every block.
@@ -379,7 +407,7 @@ public:
   // Does a delta's base match the running firmware? (OtaContext: EndF body hash.) Used for install-intent fetches.
   void set_base_check(ManifestGate fn, void* ctx) { _base_check = fn; _base_ctx = ctx; }
   bool fit_refused(const uint8_t* mid, uint8_t* why = nullptr) const {
-    for (uint8_t i = 0; i < 4; i++)
+    for (uint8_t i = 0; i < OTA_MAX_CATALOG; i++)
       if (_unfit_n > i && memcmp(_unfit[i], mid, 4) == 0) { if (why) *why = _unfit_why[i]; return true; }
     return false;
   }
@@ -504,8 +532,9 @@ public:
   // stops re-seeding a previously-completed download — callers clear the staging store right after, so the
   // re-seed view would otherwise advertise a mota we can no longer serve.
   void reset_session() {
-    _fstate = IDLE; _have = 0; _req_count = 0; _mf_retries = 0; _install_intent = false;
+    _fstate = IDLE; _have = 0; _req_count = 0; _mf_retries = 0; _install_intent = false; _parked = false;
     _probe_refused = false; _adopt_intact = false; _staged_ok = false;
+    forgetUnfit(OTA_UNFIT_STAGED_BETTER);
     clearReassembly();
     _loop_last_have = 0; _loop_last_mask = 0;
     _mf_total = 0; _mf_mask = 0; _mf_len = 0; _loop_last_mfmask = 0;
@@ -523,6 +552,9 @@ public:
   const uint8_t* probe_mid() const { return _probe_mid; }
 
   FetchState fetchState() const { return _fstate; }
+  // PAUSED because nobody answered for a long time. The blocks we have stay staged; the transfer goes on when its
+  // mota is offered or heard again, and does not keep anything else from being fetched.
+  bool parked() const { return _parked && _fstate == PAUSED; }
   uint32_t blocksHave() const { return _have; }
   uint32_t blocksTotal() const { return _fbc; }
   // Blocks of this fetch we got without requesting their data: heard while a peer fetched them (since the
@@ -563,7 +595,22 @@ private:
   void handleReqProof(const uint8_t* m, uint16_t n);
   void handleProof(const uint8_t* m, uint16_t n);
   void startFetch(const uint8_t* mid, uint32_t target, bool validate = false);   // begin/resume a fetch
-  bool wantRow(const uint8_t* mid, uint32_t target, uint8_t codec, uint8_t flags) const;  // fetch this row?
+  bool wantRow(const CatRow& c) const;                    // fetch this row?
+  bool fetchBusy() const {                                // a transfer is running (or waits for its folder)
+    return _fstate == FETCHING || _fstate == WANT_MANIFEST || _fstate == WANT_LEAVES || (_fstate == PAUSED && !_parked);
+  }
+  bool fetchWanted() const {                              // worth asking a source for its catalog
+    return _autofetch != AUTOFETCH_OFF || _have_desired_mid || _desired_target || parked();
+  }
+  // May autofetch replace the waiting (or parked) download with this one?
+  bool betterThanStaged(uint32_t ver, bool trusted) const;
+  void endRequest();                                      // the wanted mid is refused or never came: back to normal policy
+  void requestTtlStep();
+  void rescanStep();                                      // look through the catalog again for a row we want
+  void askSourcesAgain();                                 // retryDiscovery() asks every source once more
+  void park();
+  void unpark();                                          // the parked transfer goes on: put its request back
+  void parkedStep();
   void noteOverheardReq(const uint8_t* m, uint16_t n);    // observe a peer's OTA_REQ (swarm de-dup)
   uint32_t rngNext() { if (_rng == 0) seedBlockRng(); _rng = _rng * 1664525u + 1013904223u; return _rng; }  // per-node LCG (block pick/jitter)
   void seedBlockRng() { _rng = (rd_u32le(_seeder_id) ^ rd_u32le(_fid)) | 1u; }   // distinct per node (id^mid)
@@ -638,7 +685,7 @@ private:
   uint8_t    _recent_i = 0;
   // serve-side de-dup of OUR OWN sends: a block we just queued is not queued again (duplicate REQ copies via
   // relays, or several fetchers asking for the same block) until its burst could have gone out.
-  struct OwnServe { uint8_t mid[4]; uint32_t blk; uint16_t mask; uint32_t until; };
+  struct OwnServe { uint8_t mid[4]; uint32_t blk; uint16_t mask; uint32_t at, ms; };   // for `ms` from `at` on
   OwnServe   _own[4] = {};
   uint8_t    _own_i = 0;
   // retry pacing (see OTA_RETRY_MIN_MS)
@@ -651,7 +698,8 @@ private:
   // fragment-train wait (see OTA_TRAIN_GAP_MS); off on the fastlane and while the airtime is unknown
   bool       trainAware() const { return !_solo && _pkt_ms != 0; }
   uint32_t   trainSlotMs() const { return _pkt_ms + OTA_TRAIN_GAP_MS; }
-  bool       trainBusy() const { return trainAware() && _train_on && (int32_t)(_train_until - _now_ms) > 0; }
+  // (elapsed time, not a deadline: after 25 days without a train a deadline would look like it is ahead again)
+  bool       trainBusy() const { return trainAware() && _train_on && (uint32_t)(_now_ms - _train_at) < _train_ms; }
   void       expectTrain(const uint8_t* mid, uint32_t blk, uint32_t pkts);   // channel taken for `pkts` more packets
   void       noteTrainReq(const uint8_t* m, uint16_t n);    // a REQ heard: remember its want mask
   void       noteTrainData(const uint8_t* m, uint16_t n);   // a DATA fragment heard: how many follow it?
@@ -666,8 +714,8 @@ private:
   TrainReq   _treq[4] = {{{0}, NO_BLOCK, 0}, {{0}, NO_BLOCK, 0}, {{0}, NO_BLOCK, 0}, {{0}, NO_BLOCK, 0}};
   uint8_t    _treq_i = 0;
   void       rememberTrainReq(const uint8_t* mid, uint32_t blk, uint16_t mask);
-  bool       _train_on = false;                // _train_until / _train_mid / _train_blk valid
-  uint32_t   _train_until = 0;
+  bool       _train_on = false;                // _train_at / _train_ms / _train_mid / _train_blk valid
+  uint32_t   _train_at = 0, _train_ms = 0;     // on the air for _train_ms from _train_at on
   uint8_t    _train_mid[4] = {0};
   uint32_t   _train_blk = NO_BLOCK;
   bool       _peer_active = false;             // another fetcher's REQ was heard at _peer_active_at
@@ -685,7 +733,8 @@ private:
   uint32_t   retryTimeout(uint32_t expect_pkts) const;
   uint32_t   _retry_jitter = 0;                // manifest / leaves: random extra wait of the next retry
   uint32_t   retrySpread() const { return (2 * trainSlotMs()) << (_backoff < 3 ? _backoff : 3); }   // wider per stalled retry
-  void       noteProgress() { _last_prog_ms = _now_ms; _backoff = 0; _retry_jitter = 0; }
+  uint8_t    _dry = 0;                         // block requests since the last answer (OTA_PARK_RETRIES)
+  void       noteProgress() { _last_prog_ms = _now_ms; _backoff = 0; _retry_jitter = 0; _dry = 0; }
   bool       retryDue(uint32_t expect_pkts) const {
     return (uint32_t)(_now_ms - _last_prog_ms) >= retryTimeout(expect_pkts);
   }
@@ -694,7 +743,7 @@ private:
   BacklogFn  _backlog_fn = nullptr;
   void*      _backlog_ctx = nullptr;
   bool       txBusy() const { return _backlog_fn && _backlog_fn(_backlog_ctx) >= OTA_SERVE_MAX_BACKLOG; }
-  struct OwnProof { uint8_t mid[4]; uint32_t blk; uint32_t until; };
+  struct OwnProof { uint8_t mid[4]; uint32_t blk; uint32_t at, ms; };
   OwnProof   _own_pf[4] = {};
   struct HeardRqpf { uint32_t blk; uint32_t at; };
   HeardRqpf  _heard_rqpf[4] = {{NO_BLOCK, 0}, {NO_BLOCK, 0}, {NO_BLOCK, 0}, {NO_BLOCK, 0}};
@@ -747,6 +796,18 @@ private:
   bool       _staged_ok = false;                    // the store holds a verified COMPLETE container (_staged_mid)
   bool       _staged_operator = false;              // ... fetched on an operator request (pull / update / nudge)
   uint8_t    _staged_mid[4] = {0,0,0,0};
+  uint32_t   _fver = 0;                             // version of the fetch in progress / in the store
+  bool       _ftrusted = false;                     // ... an automatic one: signed by a key we trust (`ota key`)
+  const OtaStore* _locked = nullptr;                // set_locked_store()
+  bool       _rescan = false;                       // rescanStep() at the next tick
+  uint32_t   _req_at = 0;                           // when _desired_mid was last asked for
+  uint32_t   _bl_target = 0;
+  bool       _parked = false;                       // _park_mid: a parked transfer, still the one in the store
+  uint8_t    _park_mid[4] = {0,0,0,0};
+  // The operator's request it belongs to. Set aside, so that meanwhile the normal policy applies and a nudge or
+  // another request cannot spoil it.
+  struct ParkedRequest { bool wanted, os, os_install, os_trusted, intent; uint32_t target; } _park_req = {};
+  uint32_t   _park_at = 0, _park_wait = 0;
   void       endManifestPhase(FetchState st);       // manifest refused / never arrived (see probe_refused)
   HostState  _host_state = HOST_NONE;
   HostEnd    _host_end = HOST_END_NONE;
@@ -775,9 +836,14 @@ private:
   bool       _install_intent = false;          // current fetch is meant to be installed here (base must match)
   ManifestGate _fit = nullptr;
   void*      _fit_ctx = nullptr;
-  uint8_t    _unfit[4][4] = {};                 // mids refused by the fit check (ring)
-  uint8_t    _unfit_why[4] = {0};               // ... and why (FitVerdict; 0 = not told)
+  // Mids refused by the fit check (ring). As many as the catalog holds: with fewer, rescanStep() could go round
+  // in circles over a catalog full of motas that do not fit.
+  uint8_t    _unfit[OTA_MAX_CATALOG][4] = {};
+  uint8_t    _unfit_why[OTA_MAX_CATALOG] = {0};               // ... and why (FitVerdict; 0 = not told)
   uint8_t    _fit_why = 0;
+  void       forgetUnfit(uint8_t why) {
+    for (uint8_t i = 0; i < _unfit_n; i++) if (_unfit_why[i] == why) for (uint8_t& b : _unfit[i]) b = 0;
+  }
   bool       fitOk(const uint8_t* mf, uint16_t mfl) { _fit_why = 0; return _fit(_fit_ctx, mf, mfl); }
   uint8_t    _unfit_n = 0, _unfit_i = 0;
   uint32_t   _nudges_seen = 0;                 // nudges addressed to us (diagnostic)

@@ -599,6 +599,16 @@ be needlessly slow and centralized. Mitigations (all in `OtaManager`, reusing th
   A request repeated within 5 minutes of our answer (`OTA_ANSWER_REPEAT_MS`) means the answer was lost, perhaps to a
   holder we do not know of: then the slot is random. The holder with the lowest id, and a holder that knows of no
   other, answer a new request at once. Nothing changes on the wire. Not used on the fastlane.
+- **A source that disappears.** After `OTA_PARK_RETRIES` (30, about an hour) block requests in a row without any answer
+  the fetcher parks the transfer: progress is written to flash and the requests stop (state PAUSED, `parked()`). It goes
+  on when an `OTA_HAVE` lists the mota again or its `OTA_DATA` is heard; besides beacons, the node asks its known sources
+  after 1, 2, 4 ... 24 h. Waiting for its own airtime share does not count. While parked, the normal policy applies to
+  everything else (an operator's request is set aside and restored on resume); autofetch replaces the parked transfer
+  only with the same or a higher version, or with one signed by a trusted key if the parked one is not.
+- **Refused or superseded.** When autofetch refuses a manifest it looks through the catalog for another row that fits. A
+  completed automatic download is only replaced by a higher version or, first of all, by a mota whose signer is trusted
+  if its own is not. A request (`ota get`, `ota update`, nudge) whose manifest never arrives ends after 1 h
+  (`OTA_REQUEST_TTL_MS`), for a nudge after 10 min (`OTA_NUDGE_TTL_MS`).
 - **Serve de-dup.** A holder about to serve a block it just overheard *another* holder broadcast suppresses
   its own send (`OTA_SERVE_SUPPRESS_MS`), so multiple sources of one mota don't duplicate-broadcast it.
 
@@ -626,10 +636,13 @@ repeater on USB driven by the browser push page (`tools/mota/web/mota_push.html`
    download for `ota install`), subject to the normal gates (boot guard not pending, codec/base
    checks, not previously rejected).
 
-A node busy with a *different* transfer refuses a nudge (an admin `ota update` instead resets the session).
+A node busy with a *different* transfer that an operator or a nudge asked for, or still looking for one, refuses a nudge
+unless that has gained nothing for 10 minutes (an admin `ota update` instead resets the session). A nudge does replace
+an automatic transfer. The one-shot is only for the node's own target or its board's bootloader image.
 A nudge for the `manifest_id` already in progress just refreshes it. The nudge is not acknowledged, so the
-sender re-sends it until it sees the target fetching (the push page does this). Spoofing a nudge gains nothing:
-it can only make a node fetch an update its own allowlist already trusts.
+sender re-sends it until it sees the target fetching (the push page does this). A spoofed nudge
+can only make a node fetch an update its own allowlist already trusts; one for a `manifest_id` that nobody has holds up
+autofetch for up to 10 minutes each time.
 
 ### 8.8 Hosting (`ota host`): the USB node takes over
 

@@ -1258,6 +1258,7 @@ TEST(OtaNudge, ReplacesAStaleResumedTransferButNotALiveOperatorOne) {
   server.begin(0, sim_send, &to_node);
   node.begin(SIM_TARGET_ID, sim_send, &to_server);
   node.set_fetch_store(&store); node.set_manifest_gate(test_gate, nullptr);
+  node.set_clock(g_clk);
   ASSERT_TRUE(node.resumeStaged(nullptr));           // stale resumed transfer (nobody serves SIM_MOTA_1K now)
   ASSERT_EQ(node.fetchState(), OtaManager::FETCHING);
   MotaManifest m; ASSERT_TRUE(mota_parse(SIM_MOTA, SIM_MOTA_LEN, m));
@@ -1793,10 +1794,12 @@ TEST(OtaReview, ARefusedProbeKeepsTheCompletedDownload) {
   client.pull(m.merkle_root, SIM_TARGET_ID); pump(client);     // downloaded, waiting for a manual `ota install`
   ASSERT_EQ(client.fetchState(), OtaManager::COMPLETE);
   client.want(0); client.want_mid(nullptr);
-  // now autofetch probes another advertised image that does not fit this node
+  // now autofetch probes another advertised image (a higher version) that does not fit this node
   client.set_autofetch(OtaManager::AUTOFETCH_ANY); client.set_fit_check(fit_no, nullptr);
-  MotaManifest m1k; ASSERT_TRUE(mota_parse(SIM_MOTA_1K, SIM_MOTA_1K_LEN, m1k));
-  server.serve(SIM_MOTA_1K, SIM_MOTA_1K_LEN); server.announce(); pump(client); client.queryAll(); pump(client);
+  std::vector<uint8_t> newer(SIM_MOTA_1K, SIM_MOTA_1K + SIM_MOTA_1K_LEN);
+  wr_u32le(newer.data() + 8 + MOTA_OFF_FWVER, 0x7F000000);
+  MotaManifest m1k; ASSERT_TRUE(mota_parse(newer.data(), (uint32_t)newer.size(), m1k));
+  server.serve(newer.data(), (uint32_t)newer.size()); server.announce(); pump(client); client.queryAll(); pump(client);
   EXPECT_GE(g_fit_calls, 1);                                  // the probe happened and was refused
   EXPECT_EQ(client.fetchState(), OtaManager::COMPLETE) << "the finished download was forgotten";
   EXPECT_EQ(0, memcmp(client.fetchManifestId(), m.merkle_root, 4));
@@ -3103,6 +3106,270 @@ TEST(OtaTrain, BlocksHeardFromAPeersRequestAreCountedAsShared) {
   r.run(20000, true);
   EXPECT_EQ(r.client.fetchState(), OtaManager::COMPLETE);
   EXPECT_EQ(r.client.blocksShared(), 1u) << "our own requests do not count";
+}
+
+// ---- code review 2026-12-27 ----
+namespace {
+struct Bus;
+struct BusNode {
+  Bus* bus = nullptr; OtaManager m; OtaStoreRam<65536> st; bool on = true; int tx[256] = {0};
+  int state() { return (int)m.fetchState(); }
+};
+static void bus_send(void* ctx, const uint8_t* b, uint16_t n, bool);
+// Everyone hears everyone, nothing is lost, delivery at the next step.
+struct Bus {
+  std::vector<BusNode*> nodes; std::vector<std::pair<BusNode*, std::vector<uint8_t>>> q; uint32_t t = 100000;
+  void add(BusNode& n, uint8_t id, uint32_t target) {
+    n.bus = this; n.m.begin(target, bus_send, &n);
+    uint8_t sid[4] = {id, 2, 3, 4}; n.m.set_seeder_id(sid); n.m.set_fetch_store(&n.st);
+    n.m.set_clock(t); n.m.set_airtime_ms(2000); n.m.set_packet_ms(1000); nodes.push_back(&n);
+  }
+  void run(uint32_t ms, uint32_t step = 100) {
+    for (uint32_t k = 0; k < ms; k += step) {
+      t += step;
+      for (auto* n : nodes) if (n->on) { n->m.set_clock(t); n->m.poll(t); if (t % 3000 < step) n->m.loop(); }
+      auto p = std::move(q); q.clear();
+      for (auto& x : p) for (auto* n : nodes)
+        if (n != x.first && n->on && x.first->on) n->m.on_message(x.second.data(), (uint16_t)x.second.size());
+    }
+  }
+  void jump_days(uint32_t d) { t += d * 86400000u; for (auto* n : nodes) n->m.set_clock(t); }
+};
+static void bus_send(void* ctx, const uint8_t* b, uint16_t n, bool) {
+  BusNode* x = (BusNode*)ctx; x->tx[b[0]]++; x->bus->q.push_back({x, {b, b + n}});
+}
+static std::vector<uint8_t> noise(size_t n, uint32_t s) {
+  std::vector<uint8_t> v(n); uint32_t x = s * 7919 + 1;
+  for (auto& b : v) { x = x * 1664525u + 1013904223u; b = (uint8_t)(x >> 24); } return v;
+}
+// `kb` KB of payload, version `ver`; the seed makes the content (and the id) differ
+static std::vector<uint8_t> mota_of(uint32_t kb, uint32_t seed, uint32_t ver = 0x01120000u, uint8_t flags = 0,
+                                    uint32_t target = SIM_TARGET_ID, uint8_t codec = CODEC_DETOOLS_SEQUENTIAL) {
+  auto p = noise(kb * 1024, seed);
+  auto c = make_delta(p, p, codec, flags);
+  wr_u32le(c.data() + 8 + MOTA_OFF_TARGET, target); wr_u32le(c.data() + 8 + MOTA_OFF_FWVER, ver);
+  return c;
+}
+static const uint8_t* mid_of(const std::vector<uint8_t>& c) { return c.data() + 8 + MOTA_OFF_ROOT; }
+static bool holds(BusNode& n, const std::vector<uint8_t>& c) {
+  return n.m.fetchState() == OtaManager::COMPLETE && memcmp(n.m.fetchManifestId(), mid_of(c), 4) == 0;
+}
+static uint8_t g_only_fit[4];
+static bool fit_only(void*, const uint8_t* mf, uint16_t) { return memcmp(mf + MOTA_OFF_ROOT, g_only_fit, 4) == 0; }
+static bool yes_gate(void*, const uint8_t*, uint16_t) { return true; }
+static const uint8_t PUB6[6] = {7, 7, 7, 7, 7, 7}, NOBODY[4] = {0xDE, 0xAD, 0, 1};
+struct Pair : Bus {
+  BusNode src, node; RamMotaSource folder;
+  Pair(int autofetch = OtaManager::AUTOFETCH_ANY) {
+    add(src, 9, 0); add(node, 5, SIM_TARGET_ID); node.m.set_autofetch((uint8_t)autofetch);
+    node.m.set_node_pub(PUB6); node.m.set_manifest_gate(yes_gate, nullptr);
+  }
+  void offer(const std::vector<uint8_t>& c) { src.m.serve(c.data(), (uint32_t)c.size()); src.m.announce(); }
+};
+}
+
+TEST(OtaReview2, ARefusedGetDoesNotOpenTheTargetForAnyImage) {
+  Pair r(OtaManager::AUTOFETCH_OFF);
+  auto delta = mota_of(2, 1), full = mota_of(3, 2, 0x01000000u, MFLAG_FULL, SIM_TARGET_ID, CODEC_FULL);
+  r.node.m.set_base_check(fit_no, nullptr);
+  r.offer(delta); r.node.m.pull(mid_of(delta), SIM_TARGET_ID, false, true); r.run(60000);
+  ASSERT_EQ(r.node.state(), OtaManager::FAILED);
+  EXPECT_FALSE(r.node.m.operator_fetch()); EXPECT_EQ(r.node.m.wanted(), 0u);
+  r.offer(full); r.run(1000); r.node.m.queryAll(); r.run(120000);
+  EXPECT_EQ(r.node.state(), OtaManager::FAILED) << "autofetch is off: nothing else may be fetched";
+}
+
+TEST(OtaReview2, AFalseNudgeNeitherStopsAGetNorBlocksAutofetch) {
+  auto a = mota_of(8, 3);
+  { Pair r(OtaManager::AUTOFETCH_OFF); r.node.m.set_push(OtaManager::PUSH_TRUSTED);
+    r.offer(a); r.node.m.pull(mid_of(a), SIM_TARGET_ID, false, true);
+    while (r.node.m.blocksHave() < 2 && r.t < 900000) r.run(100);
+    r.src.m.send_nudge(PUB6, NOBODY, false); r.run(300000);
+    EXPECT_TRUE(holds(r.node, a)) << "a running `ota get`"; }
+  { Pair r(OtaManager::AUTOFETCH_OFF); r.node.m.set_push(OtaManager::PUSH_TRUSTED);
+    r.node.m.oneshot(mid_of(a), true, false);                      // `ota update`: not found yet
+    r.src.m.send_nudge(PUB6, NOBODY, false); r.run(10000);
+    r.offer(a); r.run(300000);
+    EXPECT_TRUE(holds(r.node, a)) << "a waiting `ota update`"; }
+  { Pair r; r.node.m.set_push(OtaManager::PUSH_TRUSTED);
+    r.src.m.send_nudge(PUB6, NOBODY, true); r.run(1000);
+    ASSERT_TRUE(r.node.m.oneshot_active());
+    r.offer(a); r.run(OTA_NUDGE_TTL_MS + 600000, 1000);
+    EXPECT_FALSE(r.node.m.oneshot_active()); EXPECT_TRUE(holds(r.node, a)) << "autofetch"; }
+}
+
+TEST(OtaReview2, AnOperatorsRequestThatFindsNothingEnds) {
+  Pair r; auto a = mota_of(2, 4);
+  r.node.m.pull(NOBODY, SIM_TARGET_ID, false, true); r.run(1000);
+  r.offer(a); r.run(OTA_REQUEST_TTL_MS / 2, 1000);
+  EXPECT_FALSE(holds(r.node, a)) << "it still has priority";
+  r.run(OTA_REQUEST_TTL_MS, 1000);
+  EXPECT_TRUE(holds(r.node, a));
+}
+
+TEST(OtaReview2, AFittingUpdateBehindUnfitOnesIsFound) {
+  for (int unfit = 1; unfit <= 8; unfit++) {
+    Pair r; std::vector<std::vector<uint8_t>> all;
+    for (int i = 0; i <= unfit; i++) all.push_back(mota_of(1, 10 + i));
+    memcpy(g_only_fit, mid_of(all[unfit]), 4); r.node.m.set_fit_check(fit_only, nullptr);
+    for (auto& c : all) r.folder.add(c.data(), (uint32_t)c.size());
+    ASSERT_TRUE(r.src.m.add_source(&r.folder)); r.src.m.announce(); r.run(400000);
+    EXPECT_TRUE(unfit == 8 ? !holds(r.node, all[0]) : holds(r.node, all[unfit])) << unfit;   // (the folder holds 8)
+    const int asked = r.node.tx[OTA_GET_MANIFEST];
+    EXPECT_LE(asked, unfit + 1); r.run(3600000, 1000);
+    EXPECT_EQ(r.node.tx[OTA_GET_MANIFEST], asked) << "each is looked at once";
+  }
+}
+
+TEST(OtaReview2, ATransferWithoutASourceIsParkedAndGoesOnLater) {
+  for (int back = 0; back < 3; back++) {
+    Pair r; auto a = mota_of(12, 5), newer = mota_of(3, 6, 0x01130000u);
+    r.offer(a); while (r.node.m.blocksHave() < 4 && r.t < 900000) r.run(100);
+    const uint32_t have = r.node.m.blocksHave(); ASSERT_GE(have, 4u); ASSERT_LT(have, 12u);
+    r.src.on = false; r.run(1500000, 500);
+    EXPECT_EQ(r.node.state(), OtaManager::FETCHING) << "not after 25 minutes";
+    r.run(6000000, 500);
+    EXPECT_TRUE(r.node.m.parked()); EXPECT_EQ(r.node.m.blocksHave(), have);
+    r.node.tx[OTA_REQ] = 0; r.run(86400000, 1000);
+    EXPECT_EQ(r.node.tx[OTA_REQ], 0); EXPECT_LE(r.node.tx[OTA_QUERY], 20);
+    r.src.on = true;
+    if (back == 0) { r.src.m.announce(); r.run(200000); EXPECT_TRUE(holds(r.node, a)); EXPECT_LE(r.node.tx[OTA_REQ], 9); }
+    if (back == 1) { r.run(2 * 86400000u, 1000); EXPECT_TRUE(holds(r.node, a)) << "without a beacon"; }
+    if (back == 2) { r.offer(newer); r.run(200000); EXPECT_TRUE(holds(r.node, newer)); }
+  }
+}
+
+TEST(OtaReview2, AParkedTransferSurvivesARefusedProbe) {
+  Pair r; auto a = mota_of(12, 5), other = mota_of(3, 6, 0x01130000u);
+  memcpy(g_only_fit, mid_of(a), 4); r.node.m.set_fit_check(fit_only, nullptr);
+  r.offer(a); while (r.node.m.blocksHave() < 4 && r.t < 900000) r.run(100);
+  r.src.on = false; r.run(9000000, 500); ASSERT_TRUE(r.node.m.parked());
+  r.src.on = true; r.offer(other); r.run(200000);
+  EXPECT_TRUE(r.node.m.fit_refused(mid_of(other))); EXPECT_TRUE(r.node.m.parked());
+  r.offer(a); r.run(300000); EXPECT_TRUE(holds(r.node, a));
+}
+
+// An operator's transfer: while it is parked the normal policy applies, and a false nudge does not touch it.
+TEST(OtaReview2, AParkedRequestKeepsItsInstallAndDoesNotBlockAutofetch) {
+  for (int newer_comes = 0; newer_comes < 2; newer_comes++) {
+    Pair r; auto a = mota_of(12, 5), newer = mota_of(3, 6, 0x01130000u), old = mota_of(3, 7, 0x01110000u);
+    r.node.m.set_push(OtaManager::PUSH_TRUSTED);
+    r.offer(a); r.node.m.oneshot(mid_of(a), true, false);
+    while (r.node.m.blocksHave() < 4 && r.t < 900000) r.run(100);
+    r.src.on = false; r.run(9000000, 500); ASSERT_TRUE(r.node.m.parked());
+    r.src.on = true;
+    r.offer(old); r.run(100000); EXPECT_TRUE(r.node.m.parked()) << "not for an older one";
+    if (newer_comes) { r.offer(newer); r.run(200000); EXPECT_TRUE(holds(r.node, newer)); continue; }
+    r.src.m.send_nudge(PUB6, NOBODY, false); r.run(1000);
+    r.offer(a); r.run(OTA_NUDGE_TTL_MS + 400000, 500);
+    EXPECT_TRUE(holds(r.node, a)); EXPECT_TRUE(r.node.m.oneshot_install()) << "the operator asked for the install";
+  }
+}
+
+TEST(OtaReview2, AParkedTransferEndsWhenTheStoreIsSwitched) {
+  Pair r(OtaManager::AUTOFETCH_OFF); auto a = mota_of(12, 5); OtaStoreRam<65536> other;
+  r.offer(a); r.node.m.pull(mid_of(a), SIM_TARGET_ID);
+  while (r.node.m.blocksHave() < 4 && r.t < 900000) r.run(100);
+  r.src.on = false; r.run(9000000, 500); ASSERT_TRUE(r.node.m.parked());
+  r.node.m.set_fetch_store(&other); EXPECT_FALSE(r.node.m.parked()); r.src.on = true;
+  r.src.m.announce(); r.node.m.queryAll(); r.run(200000);
+  EXPECT_EQ(r.node.state(), OtaManager::IDLE); EXPECT_EQ(other.staged_size(), 0u);
+}
+
+// A flash store finds an older container first when it searches: a parked transfer must not be looked up again.
+struct StaleStore : OtaStoreRam<65536> {
+  int searched = 0; bool reopen() override { searched++; clear(); return false; }
+};
+TEST(OtaReview2, AParkedTransferIsNotSearchedForInFlash) {
+  Pair r; StaleStore st; r.node.m.set_fetch_store(&st); auto a = mota_of(12, 5), other = mota_of(3, 6, 0x01130000u);
+  memcpy(g_only_fit, mid_of(a), 4); r.node.m.set_fit_check(fit_only, nullptr);
+  r.offer(a); while (r.node.m.blocksHave() < 4 && r.t < 900000) r.run(100);
+  st.searched = 0; r.src.on = false; r.run(9000000, 500); ASSERT_TRUE(r.node.m.parked());
+  r.src.on = true; r.offer(other); r.run(100000); ASSERT_TRUE(r.node.m.fit_refused(mid_of(other)));
+  r.node.tx[OTA_REQ] = 0; r.offer(a); r.run(300000);
+  EXPECT_TRUE(holds(r.node, a)); EXPECT_EQ(st.searched, 0); EXPECT_LE(r.node.tx[OTA_REQ], 9);
+  EXPECT_EQ(0, memcmp(st.data(), a.data(), a.size()));
+}
+
+// A node that waits for its own airtime has not lost its source.
+TEST(OtaReview2, WaitingForAirtimeDoesNotPark) {
+  Pair r; auto a = mota_of(12, 5);
+  r.offer(a); while (r.node.m.blocksHave() < 4 && r.t < 900000) r.run(100);
+  r.node.m.set_tx_paused(true); r.src.on = false; r.run(20000000, 1000);
+  EXPECT_EQ(r.node.state(), OtaManager::FETCHING);
+  r.node.m.set_tx_paused(false); r.src.on = true; r.run(300000); EXPECT_TRUE(holds(r.node, a));
+}
+
+TEST(OtaReview2, UpdateTakesOurBootloaderAtOnceAndNothingForOthers) {
+  const uint32_t BL = 0x0B00710Au;
+  auto bl = mota_of(4, 7, 0x00090300u, MFLAG_FULL | MFLAG_SIGNED, BL, CODEC_BOOTLOADER);
+  auto role = mota_of(4, 8, 0x01130000u, MFLAG_FULL | MFLAG_SIGNED, 0x99, CODEC_FULL);
+  for (int nudge = 0; nudge < 2; nudge++) for (int known = 0; known < 2; known++) {
+    Pair r(OtaManager::AUTOFETCH_OFF); r.node.m.set_apply_codec3(CODEC_BOOTLOADER); r.node.m.set_bootloader_target(BL);
+    r.offer(bl); r.run(1000); if (known) { r.node.m.queryAll(); r.run(5000); }
+    EXPECT_TRUE(r.node.m.oneshot(mid_of(bl), true, nudge)); r.run(120000);
+    EXPECT_TRUE(holds(r.node, bl)) << nudge << known;
+    Pair o(OtaManager::AUTOFETCH_OFF); o.offer(role); o.run(1000); if (known) { o.node.m.queryAll(); o.run(5000); }
+    EXPECT_EQ(o.node.m.oneshot(mid_of(role), true, nudge), !known);
+    o.run(60000); o.node.m.oneshot(mid_of(role), true, nudge); o.run(120000);          // the same command again
+    EXPECT_NE(o.node.state(), OtaManager::COMPLETE) << "an image for another role"; EXPECT_EQ(o.node.m.blocksHave(), 0u);
+  }
+}
+
+TEST(OtaReview2, AWaitingAutomaticDownloadIsOnlyReplacedByABetterOne) {
+  // sig_x: signed by a key we do not trust; sig_ok: by one we do (the gate of this test goes by the version's last byte)
+  Pair r; auto a = mota_of(1, 20), b = mota_of(1, 21), old = mota_of(1, 22, 0x01110000u),
+               sig_x = mota_of(1, 23, 0x01120000u, MFLAG_SIGNED), high = mota_of(1, 24, 0x01200000u),
+               sig_ok = mota_of(1, 25, 0x01130001u, MFLAG_SIGNED), higher = mota_of(1, 26, 0x01300000u, MFLAG_SIGNED),
+               sig_new = mota_of(1, 27, 0x01140001u, MFLAG_SIGNED);
+  r.node.m.set_trust_gate([](void*, const uint8_t* mf, uint16_t) { return mf[MOTA_OFF_FWVER] == 1; }, nullptr);
+  auto offered = [&](const std::vector<uint8_t>& c) { r.offer(c); r.run(60000); return holds(r.node, c); };
+  ASSERT_TRUE(offered(a)); EXPECT_FALSE(offered(b)); EXPECT_FALSE(offered(old)); EXPECT_FALSE(offered(sig_x));
+  EXPECT_TRUE(holds(r.node, a));
+  EXPECT_TRUE(offered(high)); EXPECT_FALSE(offered(a));
+  EXPECT_TRUE(offered(sig_ok)) << "a trusted one, though its version is lower";
+  EXPECT_FALSE(offered(high)); EXPECT_FALSE(offered(higher)); EXPECT_TRUE(holds(r.node, sig_ok));
+  EXPECT_TRUE(offered(sig_new));
+  const int asked = r.node.tx[OTA_GET_MANIFEST];
+  for (int i = 0; i < 5; i++) { r.offer(higher); r.run(60000); r.node.m.queryAll(); r.run(60000); }
+  EXPECT_LE(r.node.tx[OTA_GET_MANIFEST], asked + 1);
+}
+
+TEST(OtaReview2, NothingIsWrittenWhileTheStoreIsLocked) {
+  auto a = mota_of(3, 30);
+  for (int how = 0; how < 3; how++) {                                // autofetch, `ota update`, a nudge
+    Pair r(how ? OtaManager::AUTOFETCH_OFF : OtaManager::AUTOFETCH_ANY); a[8 + MOTA_OFF_FLAGS] |= MFLAG_SIGNED;
+    r.node.m.set_push(OtaManager::PUSH_TRUSTED); r.node.m.set_locked_store(&r.node.st);
+    r.offer(a); r.run(1000);
+    if (how == 1) r.node.m.oneshot(mid_of(a), true, false);
+    if (how == 2) r.src.m.send_nudge(PUB6, mid_of(a), true);
+    r.run(900000, 1000);
+    EXPECT_EQ(r.node.state(), OtaManager::IDLE); EXPECT_EQ(r.node.st.staged_size(), 0u);
+    r.node.m.set_locked_store(nullptr); r.run(120000);
+    EXPECT_TRUE(holds(r.node, a)) << how;
+  }
+}
+
+TEST(OtaReview2, LongQuietPeriodsDoNotSlowTheNextTransfer) {
+  auto a = mota_of(3, 40);
+  for (uint32_t days : {1u, 26u, 40u, 48u, 51u}) {
+    Pair r(OtaManager::AUTOFETCH_OFF); BusNode late; r.add(late, 6, SIM_TARGET_ID); late.on = false;
+    r.offer(a); r.node.m.pull(mid_of(a), SIM_TARGET_ID); r.run(60000); ASSERT_TRUE(holds(r.node, a));
+    r.node.on = false; late.on = true;
+    r.jump_days(days); late.m.pull(mid_of(a), SIM_TARGET_ID);
+    r.run(30000); EXPECT_TRUE(holds(late, a)) << "a holder after " << days << " days";
+    late.m.reset_session(); late.st.clear(); late.st.begin(100);
+    r.jump_days(days); late.m.pull(mid_of(a), SIM_TARGET_ID);
+    r.run(30000); EXPECT_TRUE(holds(late, a)) << "a fetcher after " << days << " days";
+  }
+}
+
+TEST(OtaFit, AFullImageDoesNotFitANodeThatCannotInstallOne) {
+  SelfFwInfo self; MotaManifest m; ASSERT_TRUE(mota_parse(SIM_MOTA, SIM_MOTA_LEN, m)); m.codec_id = CODEC_FULL;
+  EXPECT_EQ(ota_fit_verdict(m, self, nullptr, false), FIT_NO_FULL);
+  EXPECT_NE(ota_fit_verdict(m, self, nullptr, true), FIT_NO_FULL);
+  m.codec_id = CODEC_DETOOLS_INPLACE; EXPECT_EQ(ota_fit_verdict(m, self, nullptr, false), FIT_OK);
+  m.codec_id = CODEC_BOOTLOADER; EXPECT_EQ(ota_fit_verdict(m, self, nullptr, false), FIT_OK);
 }
 
 // A node without saved prefs offers deltas only (CommonCLI does not touch the context when there is no prefs file).

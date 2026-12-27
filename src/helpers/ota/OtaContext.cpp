@@ -85,7 +85,12 @@ bool OtaContext::ota_fit_check(void* ctx, const uint8_t* mf, uint16_t mfl) {
     if (e && e->is_self) self_root = e->mid;
   }
   char have[9]; mesh::Utils::toHex(have, fi.body_hash, 4);
-  const FitVerdict verdict = ota_fit_verdict(m, fi, self_root);
+#if defined(NRF52_PLATFORM)
+  const bool full_ok = false;
+#else
+  const bool full_ok = true;
+#endif
+  const FitVerdict verdict = ota_fit_verdict(m, fi, self_root, full_ok);
   c->manager.note_fit_reason(verdict);                             // `ota ls`: [skipped: ...]
   switch (verdict) {
     case FIT_OK: return true;
@@ -100,6 +105,8 @@ bool OtaContext::ota_fit_check(void* ctx, const uint8_t* mf, uint16_t mfl) {
       snprintf(c->last_refusal, sizeof c->last_refusal, "skipped: older version than this fw %s", have); break;
     case FIT_SAME_VERSION_FULL:
       snprintf(c->last_refusal, sizeof c->last_refusal, "skipped: full image of our own version (`ota get` to force)"); break;
+    case FIT_NO_FULL:
+      snprintf(c->last_refusal, sizeof c->last_refusal, "skipped: this node cannot install a full image"); break;
   }
   return false;
 }

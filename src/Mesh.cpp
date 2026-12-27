@@ -149,6 +149,7 @@ void Mesh::begin() {
   ota::ota_ctx().lane_air.set_budget(1.0f / (1.0f + getAirtimeBudgetFactor()), getDutyCycleWindowMs());
   ota::ota_ctx().fastlane.begin(Mesh::otaFlSendAdapter, Mesh::otaFlRadioAdapter, this, self_id.pub_key);
   ota::ota_ctx().fastlane.supported = otaFastLaneSupported();
+  if (ota::bootguard_pending()) ota::ota_ctx().manager.set_locked_store(&ota::ota_ctx().fetch_store);
   _next_ota_announce = futureMillis(OTA_ANNOUNCE_BOOT_MS);    // advertise our own fw shortly after boot
 #endif
 }
@@ -175,7 +176,7 @@ void Mesh::loop() {
       const bool force = oc.install_force;
       oc.install_force = false;
       if (!oc.apply_pending && oc.manager.fetchState() == ota::OtaManager::COMPLETE && !oc.manager.hosting()) {
-        char msg[100];
+        char msg[ota::OTA_APPLY_MSG_MAX];
 #if defined(OTA_TRACE) && defined(NRF52_PLATFORM)
         char tb[56]; snprintf(tb, sizeof tb, "install: stack free min=%u words (before)",
                               (unsigned)uxTaskGetStackHighWaterMark(nullptr));
@@ -205,7 +206,9 @@ void Mesh::loop() {
     // one-shot on first tick: resume an interrupted fetch left staged in flash before a reboot. Only adopt
     // a PARTIAL container (continue fetching the holes); a COMPLETE one is left for manual/auto-install,
     // not re-adopted at boot. requestMissing() (inside resumeStaged) drives the rest via REQ/DATA.
-    if (!_ota_resumed) {
+    // Not while new firmware is on trial (ESP32): the store is the slot with the firmware we would go back to.
+    if (!_ota_resumed && !ota::bootguard_pending()) {
+      ota::ota_ctx().manager.set_locked_store(nullptr);
       _ota_resumed = true;
       ota::OtaContext& oc = ota::ota_ctx();
       // nRF52: an update the bootloader refused last time (still staged, approval consumed, we still run its
@@ -278,7 +281,7 @@ void Mesh::loop() {
       // Back on the main channel, the next pass installs.
     } else if (oc.manager.fetchState() != ota::OtaManager::COMPLETE || oc.manager.hosting()) {   // hosted: for others
       _ota_autoinstall_tried = false;
-      if (oc.manager.fetchState() != ota::OtaManager::FAILED) oc.last_refusal[0] = 0;   // keep a FAILED reason
+      if (oc.manager.fetchState() != ota::OtaManager::FAILED && !oc.manager.parked()) oc.last_refusal[0] = 0;   // keep a FAILED reason
     } else if (!_ota_autoinstall_tried && !oc.apply_pending && oc.manager.oneshot_install()
                && memcmp(oc.manager.fetchManifestId(), oc.manager.oneshot_mid(), 4) == 0
                && !ota::bootguard_pending()
@@ -294,7 +297,7 @@ void Mesh::loop() {
       _ota_autoinstall_tried = true;
       const bool by_operator = !oc.manager.oneshot_trusted_only();   // `ota update` (admin), not a nudge
       oc.manager.clear_oneshot();
-      char msg[100];
+      char msg[ota::OTA_APPLY_MSG_MAX];
       // only the operator's own request may install a bootloader image (codec 5)
       oc.apply_fetched(msg, by_operator);   // hw / base / signature / allowlist gates; arms + sets apply_pending
     } else if (!_ota_autoinstall_tried && !oc.apply_pending
@@ -307,7 +310,7 @@ void Mesh::loop() {
                && !ota::bootguard_rejected(oc.manager.fetchManifestId())         // never auto-reinstall a rollback
                && !oc.manager.blocked(oc.manager.fetchManifestId())) {            // ... nor a refused nRF52 apply
       _ota_autoinstall_tried = true;
-      char msg[100];
+      char msg[ota::OTA_APPLY_MSG_MAX];
       oc.apply_fetched(msg);   // arms + sets apply_pending only if signed & allowlisted; refused otherwise
     }
   }

@@ -9,6 +9,7 @@
 #include "OtaApply.h"
 #include "OtaFormat.h"
 #include "OtaSelf.h"          // ota_self_firmware() — prefer self-describing EndF identity at begin()
+#include "OtaBlImage.h"       // ota_bl_target_id()
 #include "OtaBlInfo.h"        // bootloader OTA-apply capability marker (nRF52); cached after first read
 #include "OtaTailSource.h"    // the delta that produced the running fw (ESP32: still in the running slot)
 #include "OtaRegion.h"        // `ota config region`: flood scope of the OTA packets this node sends
@@ -138,6 +139,7 @@ struct OtaContext {
   // Apply the COMPLETE fetched .mota (platform dispatch) and arm the slot; sets apply_pending on success
   // so the deferred-reboot path (mesh loop) takes over. Caller ensures the fetch is COMPLETE. Shared by
   // manual `ota applydelta` and the auto-install path.
+  // msg: at least OTA_APPLY_MSG_MAX bytes.
   // operator: an explicit `ota install` / `ota update` (local or remote admin). Only then is a bootloader image
   // (codec 5) installed; auto-install and nudges leave it staged with a note.
   // allow_older_bl (`ota install force`): a bootloader image older than the running one is accepted too.
@@ -282,8 +284,10 @@ struct OtaContext {
     // bootloader images: repeater/sensor only, and only a bootloader that installs them (it names its board);
     // never auto-fetched (their target is ota_bl_target_id(board), not ours), so only `ota get` / `ota update`
     if (mota_nrf52_role_keeps_extrafs_free() && (bootloaderCaps().codec_mask & (1u << CODEC_BOOTLOADER))
-        && (bootloaderCaps().features & MOTA_BL_FEAT_EXT))
+        && (bootloaderCaps().features & MOTA_BL_FEAT_EXT)) {
       manager.set_apply_codec3(CODEC_BOOTLOADER);
+      manager.set_bootloader_target(ota_bl_target_id(bootloaderCaps().board));   // `ota update` / a nudge may name it
+    }
 #elif defined(ESP32_PLATFORM)
     manager.set_apply_codec(CODEC_DETOOLS_SEQUENTIAL);   // preferred (streams straight to the slot)
     manager.set_apply_codec2(CODEC_DETOOLS_INPLACE);     // also accepted -> a single in-place .mota fits both

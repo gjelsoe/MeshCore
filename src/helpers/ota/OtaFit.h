@@ -15,11 +15,12 @@
 //                          firmware (every node offers its own image): with `autofetch any`, two nodes on the
 //                          same version but different builds would each download the other's ~1 MB image.
 //                          A same-version DELTA with our base is a deliberate rebuild for us and still fits.
+//   FIT_NO_FULL            a FULL image on a node that cannot install one (nRF52: a single slot, in-place deltas)
 
 namespace mesh {
 namespace ota {
 
-enum FitVerdict : uint8_t { FIT_OK = 0, FIT_WRONG_BASE, FIT_SAME_IMAGE, FIT_OLDER, FIT_SAME_VERSION_FULL };
+enum FitVerdict : uint8_t { FIT_OK = 0, FIT_WRONG_BASE, FIT_SAME_IMAGE, FIT_OLDER, FIT_SAME_VERSION_FULL, FIT_NO_FULL };
 
 // One or two words for `ota ls` ("[skipped: older]").
 inline const char* ota_fit_short(uint8_t v) {
@@ -28,12 +29,17 @@ inline const char* ota_fit_short(uint8_t v) {
     case FIT_SAME_IMAGE:        return "same fw";
     case FIT_OLDER:             return "older";
     case FIT_SAME_VERSION_FULL: return "same version";
+    case FIT_NO_FULL:           return "full image";
+    case 0xFE:                  return "other one ready";   // OTA_UNFIT_STAGED_BETTER (OtaManager.h)
     default:                    return "no fit";
   }
 }
 
 // self_root4: first 4 bytes of our own image's merkle root (its manifest id), or nullptr if not known yet.
-inline FitVerdict ota_fit_verdict(const MotaManifest& m, const SelfFwInfo& self, const uint8_t* self_root4) {
+// full_ok: this platform can install a FULL image.
+inline FitVerdict ota_fit_verdict(const MotaManifest& m, const SelfFwInfo& self, const uint8_t* self_root4,
+                                  bool full_ok = true) {
+  if (!full_ok && m.codec_id == CODEC_FULL) return FIT_NO_FULL;
   if (!self.valid) return FIT_OK;                                    // unknown self: no basis to refuse
   if (m.codec_id == CODEC_BOOTLOADER) return FIT_OK;                 // not the app: its version and root don't compare
   if (!m.is_full() && memcmp(self.body_hash, m.base_hash, 8) != 0) return FIT_WRONG_BASE;

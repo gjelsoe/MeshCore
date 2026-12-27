@@ -494,10 +494,10 @@ static bool apply_bootloader_nrf52(const uint8_t* buf, uint32_t len, const MotaM
   if (!vr.trusted)   { strcpy(msg, "untrusted signer (pubkey not in allowlist)"); return false; }
   OtaBlCaps img;
   const BlImageVerdict v = ota_bl_image_check(m, ota_bootloader_caps(), (const uint8_t*)(uintptr_t)MOTA_NRF52_BL_START, &img, allow_older);
-  if (v != BLI_OK) { snprintf(msg, 159, "refused: %s", ota_bl_verdict_text(v)); return false; }
+  if (v != BLI_OK) { snprintf(msg, OTA_APPLY_MSG_MAX, "refused: %s", ota_bl_verdict_text(v)); return false; }
   st.slot_ok = true;
   if (!approve_staged(m, msg)) return false;
-  snprintf(msg, 159, "bootloader %u.%u.%u for %s verified (signer trusted); rebooting — it replaces itself, then this fw starts again",
+  snprintf(msg, OTA_APPLY_MSG_MAX, "bootloader %u.%u.%u for %s verified (signer trusted); rebooting — it replaces itself, then this fw starts again",
            (unsigned)(img.bl_version >> 16) & 0xFF, (unsigned)(img.bl_version >> 8) & 0xFF, (unsigned)img.bl_version & 0xFF, img.board);
   return true;
 }
@@ -525,7 +525,7 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
     OtaBlCaps bl = ota_bootloader_caps();
     if (!bl.present) { strcpy(msg, "this bootloader has no OTA-apply support — update the bootloader first"); return false; }
     if (bl.apply_abi < m.format_ver || !(bl.codec_mask & (1u << m.codec_id))) {
-      snprintf(msg, 159, "bootloader too old to apply this update (bl abi=%u codecs=0x%x; need fmt>=%u codec=%u) — update the bootloader",
+      snprintf(msg, OTA_APPLY_MSG_MAX, "bootloader too old to apply this update (bl abi=%u codecs=0x%x; need fmt>=%u codec=%u) — update the bootloader",
                bl.apply_abi, bl.codec_mask, m.format_ver, m.codec_id);
       return false;
     }
@@ -555,7 +555,7 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
     if (m.codec_id == CODEC_DETOOLS_INPLACE_LZMA) {
       // decode the whole stream once, as the bootloader will: it can only fail there after its commit point
       InplaceLzmaInfo li; const char* why = "";
-      if (!mota_inplace_lzma_check(m.payload, m.payload_size, li, &why)) { snprintf(msg, 159, "%s", why); return false; }
+      if (!mota_inplace_lzma_check(m.payload, m.payload_size, li, &why)) { snprintf(msg, OTA_APPLY_MSG_MAX, "%s", why); return false; }
       mem = li.memory_size;
     } else {
       mem = mota_inplace_memory_size(m.payload, m.payload_size);
@@ -564,7 +564,7 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
     if (!base || !mem || at < base || at - base < mem) {
       const uint32_t top = mota_nrf52_stage_top();
       const uint32_t room = (base && mem && top > base + mem) ? top - base - mem : 0;
-      snprintf(msg, 159, "update too large to install here: %u B, room for %u B above the apply workspace%s",
+      snprintf(msg, OTA_APPLY_MSG_MAX, "update too large to install here: %u B, room for %u B above the apply workspace%s",
                (unsigned)len, (unsigned)room,
                top == MOTA_NRF52_STAGE_TOP_HIGH ? "" : " (repeater/sensor with a newer bootloader: 188416 B)");
       return false;
