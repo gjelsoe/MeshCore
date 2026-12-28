@@ -34,13 +34,15 @@
     PAYLOAD_SIZE: 15, BLOCK_SIZE_LOG2: 19, MERKLE_ROOT: 20, IMAGE_HASH: 28, PAYLOAD_HASH: 60, CODEC_ID: 92,
     HW_ID: 93, BASE_HASH: 125, SIGNER: 133, SIGNATURE: 165, APPROVAL: 229 };
   const BLOCK_SIZE = 1024;
-  const NRF52_INPLACE_MEMORY = 0x98000, NRF52_SEGMENT = 4096;
+  // The apply workspace: the new image and the old one it is made from must fit here. The node reads the size from
+  // the patch, so nodes in the field take 640 KB too (it was 608 KB). Same as MOTA_NRF52_INPLACE_MEMORY.
+  const NRF52_INPLACE_MEMORY = 0xA0000, NRF52_SEGMENT = 4096;
   // Bootloader STAGE_TOP (0xD3000) - APP_BASE (0x26000) - in-place window: the largest in-place .mota that
   // still stages below the apply journal (motatool format.rs NRF52_MAX_INPLACE_MOTA).
-  const NRF52_MAX_INPLACE_MOTA = (0xD3000 - 0x26000) - NRF52_INPLACE_MEMORY;              // 86,016 B
+  const NRF52_MAX_INPLACE_MOTA = (0xD3000 - 0x26000) - NRF52_INPLACE_MEMORY;              // 53,248 B
   // High staging (repeater/sensor builds + a bootloader with high staging; `ota` shows bl:...+high): the
   // container may end below 0xEC000 (the page under InternalFS) instead of 0xD3000.
-  const NRF52_MAX_INPLACE_MOTA_HIGH = (0xEC000 - 0x26000) - NRF52_INPLACE_MEMORY;        // 188,416 B
+  const NRF52_MAX_INPLACE_MOTA_HIGH = (0xEC000 - 0x26000) - NRF52_INPLACE_MEMORY;        // 155,648 B
   // Boards with SoftDevice S140 v7 start the app one page higher (0x27000): 4 KB less in both places. An unknown
   // base (a .bin, a ready .mota) counts as v7, so the limit is never promised too large.
   const NRF52_APP_BASES = [0x26000, 0x27000];

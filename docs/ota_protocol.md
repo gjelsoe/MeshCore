@@ -848,7 +848,7 @@ comes up on the normal radio settings.
 ## 9. Identity, trust & versioning
 
 - **`target_id`** (4 B): `sha2-256:4(pio_env_name)` (little-endian uint32). The env name uniquely captures
-  hardware **and** role/partition, so a node auto-fetches only matching firmware (a companion image is not
+  hardware **and** role/partition, so a node auto-fetches only matching firmware (a room server image is not
   fetched onto a repeater even though it shares `hw_id`). It is **self-described in the firmware's EndF**
   (§2, written by `pio_endf.py`) and read via `ota_self_firmware()`, so it is correct on any build;
   `-D MOTA_TARGET_ID` / `MainBoard::getOtaTargetId()` is the fallback when no EndF identity is present.
@@ -861,6 +861,7 @@ comes up on the normal radio settings.
   its own env name (`MOTA_ENV_NAME`, defined by `tools/mota/pio_endf.py`), so `ota status` names this node's
   target and `ota ls` shows a neighbour's as `[hw <id>]` (or `yours`). On the host,
   `tools/mota/gen_targets.py <id>` names an id (every `ENABLE_OTA` env, resolved from `pio project config`).
+  nRF52 companion envs are built without OTA (`tools/mota/pio_companion_no_ota.py`): they are updated over USB.
   (A table of every env in the firmware cost ~16 KB of flash and was dropped.)
 - **`fw_version`:** packed comparable uint32 (`MAJOR<<24 | MINOR<<16 | PATCH<<8 | pre`); also self-described
   in EndF. `ota ls` decodes it for display and flags each update `[yours]` / `[other hw]` / `[?]` by
@@ -1033,7 +1034,8 @@ ota dev ...                        bring-up helpers (stage/recv/serve/verify)
   **High staging (bootloader feature `MOTA_BL_FEAT_HIGH_STAGE`, 0x02).** Repeater and sensor builds create
   no ExtraFS, so `0xD4000..0xED000` is free. There the app stages below `MOTA_NRF52_STAGE_TOP_HIGH` (0xEC000,
   the page under InternalFS, which is then the journal) and requests the apply with `GPREGRET = 0x6B` instead
-  of `0x6A`. Room for a staged in-place delta: 188,416 B instead of 86,016 B (S140 v6; 4 KB less on v7).
+  of `0x6A`. Room for a staged in-place delta: 155,648 B instead of 53,248 B (S140 v6; 4 KB less on v7), with
+  the 640 KB workspace the push page uses (`MOTA_NRF52_INPLACE_MEMORY`, 0xA0000; it was 608 KB, which left 188,416 and 86,016 B).
   The app uses it only when all three agree (`mota_nrf52_stage_top`): the role overrides
   `mota_nrf52_role_keeps_extrafs_free()`, the link map's `__flash_arduino_end` reaches InternalFS (an
   `*_extrafs` ldscript ends at 0xD4000), and the bootloader announces the feature. The bootloader cannot see

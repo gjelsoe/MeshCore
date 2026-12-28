@@ -4,7 +4,7 @@
 A target_id is sha2-256:4(pio_env_name); it travels in beacons / the .mota manifest as 4 bytes, never the
 name. The firmware only knows its own env name (MOTA_ENV_NAME), so `ota ls` shows any other target as
 `hw <id>`; this script names such an id. The set of envs is resolved from PlatformIO (every env whose
-build_flags include ENABLE_OTA).
+build_flags include ENABLE_OTA, except nRF52 companions: see pio_companion_no_ota.py).
 
 Run:  ./meshcore/bin/python tools/mota/gen_targets.py                 # list every OTA env with its id
       ./meshcore/bin/python tools/mota/gen_targets.py 5D3180AE        # name one id
@@ -37,12 +37,14 @@ def ota_envs(cfg):
     for section, opts in cfg:
         if not section.startswith("env:"):
             continue
-        for k, v in opts:
-            if k == "build_flags":
-                flags = " ".join(v) if isinstance(v, list) else str(v)
-                if "ENABLE_OTA" in flags:
-                    envs.append(section[4:])
-                break
+        opt = {k: " ".join(v) if isinstance(v, list) else str(v) for k, v in opts}
+        flags = opt.get("build_flags", "")
+        if "ENABLE_OTA" not in flags:
+            continue
+        # pio_companion_no_ota.py takes OTA out of these at build time, which the config does not show
+        if "NRF52_PLATFORM" in flags and "examples/companion_radio" in opt.get("build_src_filter", ""):
+            continue
+        envs.append(section[4:])
     return sorted(set(envs))
 
 

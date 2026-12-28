@@ -565,9 +565,11 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
     if (!base || !mem || at < base || at - base < mem) {
       const uint32_t top = mota_nrf52_stage_top();
       const uint32_t room = (base && mem && top > base + mem) ? top - base - mem : 0;
-      snprintf(msg, OTA_APPLY_MSG_MAX, "update too large to install here: %u B, room for %u B above the apply workspace%s",
-               (unsigned)len, (unsigned)room,
-               top == MOTA_NRF52_STAGE_TOP_HIGH ? "" : " (repeater/sensor with a newer bootloader: 188416 B)");
+      int n = snprintf(msg, OTA_APPLY_MSG_MAX, "update too large to install here: %u B, room for %u B above the apply workspace",
+                       (unsigned)len, (unsigned)room);
+      if (base && mem && top != MOTA_NRF52_STAGE_TOP_HIGH && MOTA_NRF52_STAGE_TOP_HIGH - base > mem)
+        snprintf(msg + n, OTA_APPLY_MSG_MAX - n, " (repeater/sensor with a newer bootloader: %u B)",
+                 (unsigned)(MOTA_NRF52_STAGE_TOP_HIGH - base - mem));
       return false;
     }
   }

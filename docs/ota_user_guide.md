@@ -14,6 +14,7 @@ install it. (For the technical wire format, see [the OTA protocol spec](ota_prot
 
 > **Is my node supported?** OTA works on **ESP32** boards (e.g. Heltec V3) and on the **RAK4631** (nRF52,
 > which needs the special MeshCore bootloader). Other boards build fine but can't self-update yet.
+> An nRF52 **companion** has no OTA: update it over USB.
 
 ---
 
@@ -166,9 +167,11 @@ automatically.)
 
 > **nRF52: how big an update can be.** An nRF52 node installs a *delta* (the difference from the firmware it
 > runs) and must store it before installing. With the current MeshCore bootloader the delta can be
-> LZMA-compressed, about half the size (`ota self` shows `codecs=0x14` or `0x34`). A companion has room for 86,016 B. A **repeater or sensor** with
-> the current MeshCore bootloader has room for 188,416 B (`ota` shows `bl:apply+resume+high`); `ota self`
-> shows the limit as `max delta`. A bigger delta is refused with "update too large to install here". Then
+> LZMA-compressed, about half the size (`ota self` shows `codecs=0x14` or `0x34`). A **repeater or sensor** with
+> the current MeshCore bootloader has room for 155,648 B (`ota` shows `bl:apply+resume+high`). Other nodes, such as a
+> room server or a node with an older bootloader, have room for 53,248 B. Boards with SoftDevice 7 have 4 KB less.
+> `ota self` shows the limit as `max delta` (firmware from before this change shows a larger number, for packages
+> made with the old 608 KB work area; the new packages use 640 KB). A bigger delta is refused with "update too large to install here". Then
 > update in two steps via a version in between, or once over USB/Bluetooth.
 
 After it reboots, run `ota status` to confirm the new version.

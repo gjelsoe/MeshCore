@@ -206,7 +206,7 @@
     const ip = m.codec === C.CODEC.INPLACE || m.codec === C.CODEC.INPLACE_LZMA;
     const max = C.nrf52Limits(appBase);
     if (ip && size > max.high) warn.push(`Larger than the nRF52 staging area (${max.high.toLocaleString()} B even on a repeater or sensor): no node can install it. Update in two steps via a version in between, or by USB/BLE.`);
-    else if (ip && size > max.low) warn.push(`Larger than the normal nRF52 staging area (${max.low.toLocaleString()} B): only a repeater or sensor node whose bootloader supports high staging can install it (\`ota\` shows "bl:apply+resume+high", up to ${max.high.toLocaleString()} B). A companion cannot.`);
+    else if (ip && size > max.low) warn.push(`Larger than the normal nRF52 staging area (${max.low.toLocaleString()} B): only a repeater or sensor node whose bootloader supports high staging can install it (\`ota\` shows "bl:apply+resume+high", up to ${max.high.toLocaleString()} B). A room server or a node with an older bootloader cannot.`);
     if (m.codec === C.CODEC.BOOTLOADER) warn.push(`Bootloader update: only a repeater or sensor whose bootloader can install it fetches it (\`ota self\` shows "bootloader <version> ${m.bl ? m.bl.board : '<board>'}" and codecs=0x34), and it is never installed automatically. The update request only downloads it; then run \`ota install\` on the node (local or remote admin). Test it on one node you can reach by USB first.`);
     msg($('buildmsg'), warn.length ? warn.join(' ') : `Built and self-checked in ${secs.toFixed(1)} s.`, warn.length ? 'warn' : 'ok');
   }

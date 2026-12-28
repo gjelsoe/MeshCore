@@ -313,8 +313,8 @@ installing. If it shows <code>install held (autoinstall off)</code>, run <code>o
     than the node runs. Compare <code>this fw …</code> from <code>ota</code> on the node with the summary, and
     build again from the right file. <code>ota status</code> shows <code>refused:</code> and the reason.</td></tr>
   <tr><td>Yellow note: "Larger than the normal nRF52 staging area"</td><td>The update is bigger than a
-    companion can store (86,016 B, or 81,920 B on boards with SoftDevice 7). A repeater or sensor whose bootloader supports high staging can still
-    install it, up to 188,416 B (184,320 B with SoftDevice 7): <code>ota</code> on that node shows <code>bl:apply+resume+high</code>. If the
+    room server, or a node with an older bootloader, can store (53,248 B, or 49,152 B on boards with SoftDevice 7). A repeater or sensor whose bootloader supports high staging can still
+    install it, up to 155,648 B (151,552 B with SoftDevice 7): <code>ota</code> on that node shows <code>bl:apply+resume+high</code>. If the
     note says no node can install it, update in two steps via a version in between, or once over USB or
     Bluetooth. The node itself says "update too large to install here" if it cannot.</td></tr>
   <tr><td>Hand-over: "not signed by a trusted key"</td><td>Run <code>ota key add &lt;your signing public

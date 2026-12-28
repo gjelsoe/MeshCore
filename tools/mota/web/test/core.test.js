@@ -98,9 +98,9 @@ async function t(name, fn) {
     assert.strictEqual(b.family, 'nrf52'); assert.strictEqual(b.appBase, 0);
     assert.strictEqual((await C.readFirmwareFile(rd('esp_new.bin'), 'firmware.bin')).family, 'esp32');
     assert((await C.readFirmwareFile(rd('mt_seq.mota'), 'x.mota')).mota);
-    assert.deepStrictEqual(C.nrf52Limits(0x26000), { low: 86016, high: 188416 });
-    assert.deepStrictEqual(C.nrf52Limits(0x27000), { low: 81920, high: 184320 });
-    assert.deepStrictEqual(C.nrf52Limits(0), { low: 81920, high: 184320 });         // unknown: the smaller one
+    assert.deepStrictEqual(C.nrf52Limits(0x26000), { low: 53248, high: 155648 });
+    assert.deepStrictEqual(C.nrf52Limits(0x27000), { low: 49152, high: 151552 });
+    assert.deepStrictEqual(C.nrf52Limits(0), { low: 49152, high: 151552 });         // unknown: the smaller one
   });
   await t('seeder: COUNT / DESCRIBE / READ / storage refused', async () => {
     const mota = rd('js_seq.mota'), m = C.parseMota(mota), core = new C.SeederCore([mota]), S = C.SEEDER;

@@ -90,7 +90,7 @@ def main():
     write("mt_full.mota", container(esp_new, None, ESP, 0, key))
     write("mt_nrf_full.mota", container(nrf_new, None, NRF, 0, key))                  # no node can install this
     write("mt_seq.mota", container(esp_new, esp_old, ESP, 1, key, patch_type="sequential"))
-    write("mt_ip.mota", container(nrf_new, nrf_old, NRF, 2, key, patch_type="in-place", memory_size=0x98000, segment_size=4096))
+    write("mt_ip.mota", container(nrf_new, nrf_old, NRF, 2, key, patch_type="in-place", memory_size=0xA0000, segment_size=4096))
 
 
 if __name__ == "__main__":

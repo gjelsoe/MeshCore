@@ -115,14 +115,14 @@ TEST(OtaFlashPlan, SoftDeviceV7BaseAndFailClosed) {
 
 // High staging layout (repeater/sensor builds + a bootloader with MOTA_BL_FEAT_HIGH_STAGE). The container ends
 // below the page under InternalFS (0xEC000, the high journal), never in it; the room above the in-place apply
-// workspace is 188,416 B instead of 86,016 B.
+// workspace is 155,648 B instead of 53,248 B.
 TEST(OtaFlashPlan, HighLayoutStagesBelowTheHighJournal) {
   EXPECT_EQ(MOTA_NRF52_JOURNAL_HIGH, 0xEC000u);
   EXPECT_EQ(MOTA_NRF52_JOURNAL_HIGH + MOTA_NRF52_FLASH_PAGE, MOTA_NRF52_FS_START_HIGH);   // InternalFS
-  EXPECT_EQ(MOTA_NRF52_STAGE_TOP - (MOTA_NRF52_APP_BASE + MOTA_NRF52_INPLACE_MEMORY), 86016u);
-  EXPECT_EQ(MOTA_NRF52_STAGE_TOP_HIGH - (MOTA_NRF52_APP_BASE + MOTA_NRF52_INPLACE_MEMORY), 188416u);
+  EXPECT_EQ(MOTA_NRF52_STAGE_TOP - (MOTA_NRF52_APP_BASE + MOTA_NRF52_INPLACE_MEMORY), 53248u);
+  EXPECT_EQ(MOTA_NRF52_STAGE_TOP_HIGH - (MOTA_NRF52_APP_BASE + MOTA_NRF52_INPLACE_MEMORY), 155648u);
   const uint32_t app_end = MOTA_NRF52_APP_BASE + 590968u;        // the large T096 18.13.16 image
-  const uint32_t total = 157038u;                                // its delta to 19.0.1
+  const uint32_t total = 150000u;                                // a large delta
   uint32_t lo = 0, hi = 0;
   EXPECT_FALSE(mota_nrf52_stage_plan(total, app_end, lo));       // low: it would overlap the running image
   ASSERT_TRUE(mota_nrf52_stage_plan(total, app_end, hi, MOTA_NRF52_APP_BASE, MOTA_NRF52_STAGE_TOP_HIGH));
@@ -147,10 +147,12 @@ TEST(OtaFlashPlan, HighLayoutNeedsRoleLinkMapAndBootloader) {
 // The workspace size is read from the detools in-place header (type byte, then a size varint).
 TEST(OtaFlashPlan, InplaceMemorySizeFromPatchHeader) {
   const uint8_t p608[] = { 0x10, 0x80, 0x80, 0x4c, 0x00 };       // in-place, memory 0x98000
+  const uint8_t p640[] = { 0x10, 0x80, 0x80, 0x50, 0x00 };       // memory 0xA0000
   const uint8_t p576[] = { 0x10, 0x80, 0x80, 0x48, 0x00 };       // memory 0x90000
   const uint8_t small[] = { 0x10, 0x3f };                         // memory 63
   const uint8_t cut[] = { 0x10, 0x80, 0x80 };                     // varint runs past the end
   EXPECT_EQ(mota_inplace_memory_size(p608, sizeof p608), 0x98000u);
+  EXPECT_EQ(mota_inplace_memory_size(p640, sizeof p640), 0xA0000u);
   EXPECT_EQ(mota_inplace_memory_size(p576, sizeof p576), 0x90000u);
   EXPECT_EQ(mota_inplace_memory_size(small, sizeof small), 63u);
   EXPECT_EQ(mota_inplace_memory_size(cut, sizeof cut), 0u);

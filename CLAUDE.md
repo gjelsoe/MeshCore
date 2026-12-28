@@ -137,6 +137,18 @@ Not yet verified on hardware: more than two fetchers, and several holders of the
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
 
+## nRF52: no OTA in companions, 640 KB workspace 2026-12-28 (host-tested only)
+
+- nRF52 companion builds have no OTA (updated over USB). `tools/mota/pio_companion_no_ota.py`, a `pre:` script in
+  `[rak4631_hw]` and `[rak4631]`, takes the defines, `helpers/ota` and the EndF trailer out of every env that builds
+  `examples/companion_radio`. `pio project config` still lists `ENABLE_OTA` for them; `gen_targets.py` skips them.
+  ESP32 companions keep OTA. The low staging layout stays: room server, kiss modem, terminal chat and nodes with an
+  older bootloader or firmware use it.
+- The push page builds in-place deltas with a 640 KB workspace (`NRF52_INPLACE_MEMORY` / `MOTA_NRF52_INPLACE_MEMORY`,
+  0xA0000; was 0x98000). Near the workspace size the old code is overwritten before it is read, and the delta grows: a real
+  T096 update (614,148 -> 619,364 B) went from 24 to 12 blocks. App and bootloader read the size from the patch, so
+  fielded nodes take it. Price: room for the delta is 155,648 B high / 53,248 B low (4 KB less on S140 v7).
+
 ## Code review 2026-12-27 (host-tested only)
 
 - `msg` buffers for `apply_fetched()` / `ota_apply_*` are `OTA_APPLY_MSG_MAX` (160). They were 100 in `Mesh.cpp`; the

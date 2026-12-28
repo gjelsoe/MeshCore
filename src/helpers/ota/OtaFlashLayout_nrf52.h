@@ -40,7 +40,7 @@ static const uint8_t  GPREGRET_OTA_APPLY    = 0x6Au;        // distinct from DFU
 // High staging layout (bootloader MOTA_BL_FEAT_HIGH_STAGE). Repeater and sensor builds have no ExtraFS: their
 // ldscript gives the app flash up to InternalFS (0xED000) and 0xD4000..0xED000 is free. There the container
 // may end at the page below InternalFS, the journal is that page, and the apply is requested with
-// GPREGRET_OTA_APPLY_HIGH. Room for a staged delta: 0xEC000 - 0xBE000 = 188,416 B instead of 86,016 B.
+// GPREGRET_OTA_APPLY_HIGH. Room for a staged delta: 0xEC000 - 0xC6000 = 155,648 B instead of 53,248 B.
 // Used only when the role says so, the link map agrees and the bootloader supports it (mota_nrf52_stage_top
 // in OtaBlInfo.h). Mirror of the bootloader's *_HIGH constants.
 static const uint32_t MOTA_NRF52_FS_START_HIGH  = 0x000ED000u;   // InternalFS start
@@ -49,10 +49,13 @@ static const uint32_t MOTA_NRF52_STAGE_TOP_HIGH = MOTA_NRF52_JOURNAL_HIGH;
 static const uint8_t  GPREGRET_OTA_APPLY_HIGH   = 0x6Bu;
 
 // In-place patches are built with --inplace-memory = this (the apply workspace, from APP_BASE up).
-// It must hold the new image (~520 KB) yet leave the staged mota room below FS_START: workspace ends
-// at APP_BASE+this = 0xBE000, leaving 0xBE000..0xD4000 (~88 KB) for the staged delta. The bootloader
+// It must hold the new image (a T096 repeater is ~605 KB) with some pages to spare, else the delta grows; what
+// is above it is the room for the staged delta: 0xC6000..0xEC000 on a repeater/sensor (high staging),
+// 0xC6000..0xD3000 on the rest. The value here is what the push page uses: it gives `ota self` its
+// "max delta". App and bootloader take the size from the patch itself, so a 608 KB package (0x98000, the
+// default until 2026-12-28) still installs, and nodes with older firmware take 640 KB ones. The bootloader
 // also bounds writes to < the (scanned) mota start, so a mis-sized memory still fails safe.
-static const uint32_t MOTA_NRF52_INPLACE_MEMORY = 0x00098000u;  // 608 KB (APP_BASE .. 0xBE000)
+static const uint32_t MOTA_NRF52_INPLACE_MEMORY = 0x000A0000u;  // 640 KB (APP_BASE .. 0xC6000)
 
 // Bootloader flash region (nRF52840: 39 KB ending just below the CF2/MBR-params pages). The app scans
 // this for the bootloader capability marker (OtaBlInfo.h) to know whether THIS device's bootloader can

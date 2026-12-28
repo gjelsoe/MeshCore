@@ -437,7 +437,7 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
 #if defined(NRF52_PLATFORM)
     // nRF52 applies via the bootloader, so surface whether THIS device's bootloader can (delta install gate)
     const OtaBlCaps& bl = c.bootloaderCaps();   // cached (flash scanned once)
-    // max delta = room between the apply workspace end and the staging ceiling (low 86016 B, high 188416 B)
+    // max delta = room between the apply workspace end and the staging ceiling (low 53248 B, high 155648 B)
     const uint32_t top = mota_nrf52_stage_top(), ws = mota_nrf52_app_base() + MOTA_NRF52_INPLACE_MEMORY;
     if (bl.present && bl.board[0])   // a marker with version + board (bootloaders that install bootloader images)
     {
