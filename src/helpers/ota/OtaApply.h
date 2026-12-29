@@ -24,20 +24,17 @@ struct ApplyState {
   uint8_t  image_hash[32] = {0};
 };
 
-// Apply an ESP32 A/B `.mota` (CODEC_DETOOLS_SEQUENTIAL delta or CODEC_FULL image) and arm the inactive
-// slot; the caller reboots after the confirmation reply. `msg` (>=80 bytes) receives a human-readable
-// result. With OTA_FLASH_STORE the container is staged in the inactive slot (no contiguous RAM copy): a
-// full payload is already in the slot (just verified), a sequential delta is decoded from the running
-// slot over the staged patch. Without OTA_FLASH_STORE (bring-up) the whole container is a RAM buffer.
-#if defined(ESP32_PLATFORM) && defined(OTA_FLASH_STORE)
+#if defined(ESP32_PLATFORM)
+// Apply an ESP32 A/B `.mota` (sequential delta, plain or LZMA-wrapped, or a CODEC_FULL image) and arm the inactive
+// slot; the caller reboots after the confirmation reply. `msg` receives a human-readable result. The container is
+// staged in the inactive slot (no contiguous RAM copy): a full payload is already in the slot (just verified), a
+// delta is decoded from the running slot over the staged patch.
 class OtaStoreFlashEsp32;
 bool ota_apply_detools_mota(OtaStoreFlashEsp32& store,
                             const SignerAllowlist& allow, ApplyState& st, char* msg);
-#else
-bool ota_apply_detools_mota(const uint8_t* buf, uint32_t len,
-                            const SignerAllowlist& allow, ApplyState& st, char* msg);
 #endif
 
+#if defined(NRF52_PLATFORM)
 // nRF52 (RAK4631) single-slot apply. The running app can't rewrite itself, so it does NOT decode: it
 // runs the gated verification chain (payload hash -> built-for-this-firmware -> signature/trust) and,
 // only if all pass, marks the staged manifest APPROVED in flash. It does NOT reboot — so the caller can
@@ -46,6 +43,7 @@ bool ota_apply_detools_mota(const uint8_t* buf, uint32_t len,
 // allow_older_bl: accept a bootloader image (codec 5) with a lower version than the running bootloader.
 bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len,
                           const SignerAllowlist& allow, ApplyState& st, char* msg, bool allow_older_bl = false);
+#endif
 
 // Commit the (already approved/armed) update and reboot into it — does NOT return. Call this only after
 // a successful ota_apply_* AND after the confirmation reply has been delivered, so the operator knows

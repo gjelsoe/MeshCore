@@ -491,8 +491,8 @@ public:
   // acceptable; the platform's single delta codec is set here (ESP32 A/B -> sequential, nRF52 single-
   // slot -> in-place). A mismatching `.mota` is rejected at OTA_ADV time, before fetching anything.
   void set_apply_codec(uint8_t c) { _apply_codec = c; }
-  // A platform may apply MORE than one delta codec (ESP32 does both sequential AND in-place, so a single
-  // in-place `.mota` can target both ESP32 and nRF52). 0xFF = unset.
+  // A platform may apply MORE than one codec: the LZMA-wrapped delta (both), a bootloader image (nRF52).
+  // 0xFF = unset.
   void set_apply_codec2(uint8_t c) { _apply_codec2 = c; }
   void set_apply_codec3(uint8_t c) { _apply_codec3 = c; }
   bool codecOk(uint8_t c) const { return c == CODEC_FULL || c == _apply_codec || c == _apply_codec2 || c == _apply_codec3; }
@@ -878,7 +878,7 @@ private:
   uint8_t    _desired_mid[4] = {0,0,0,0};      // pull a specific manifest_id (see want_mid)
   bool       _have_desired_mid = false;
   uint8_t    _apply_codec = CODEC_DETOOLS_SEQUENTIAL;  // platform's delta codec (OtaContext sets it)
-  uint8_t    _apply_codec2 = 0xFF;                     // optional 2nd accepted delta codec (ESP32: in-place)
+  uint8_t    _apply_codec2 = 0xFF;                     // optional 2nd accepted delta codec (LZMA-wrapped)
   uint8_t    _apply_codec3 = 0xFF;                     // optional 3rd (ESP32: LZMA-wrapped sequential)
   uint8_t    _seeder_id[4] = {0,0,0,0};        // our node id (pubkey[0:4]) for advert seeder counting
   uint8_t    _autofetch = AUTOFETCH_OFF;       // auto-fetch policy (persisted in NodePrefs)

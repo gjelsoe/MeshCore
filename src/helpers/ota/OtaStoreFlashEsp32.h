@@ -11,9 +11,9 @@
 // RAM store's ~16 KB ceiling (a full 1 MB+ image now fetches over the air). Placement is chosen from the
 // parsed manifest (plan_layout), keyed only on full-vs-delta:
 //
-//   - DELTA (codec sequential/in-place): the whole container is staged bottom-aligned in the slot. At
-//     apply the decoder reads the patch from it -- sequential: base from the running slot -> output to
-//     the inactive slot from offset 0; in-place: copy running->slot then patch in place. The decoded
+//   - DELTA (sequential codecs): the whole container is staged bottom-aligned in the slot. At apply the
+//     decoder reads the patch from it, the base from the running slot, and writes to the inactive slot
+//     from offset 0. The decoded
 //     image fills the slot from offset 0, so plan_layout refuses unless `image_size + container` fits
 //     (the output must never reach the bottom-staged container; the fit makes them disjoint).
 //

@@ -225,7 +225,7 @@ delta only if `base_hash` matches its own `EndF.body_hash`. After applying, the 
 (sha2-256:32) to `image_hash` before it is booted — the hard security gate.
 
 **A fetcher only requests firmware it can apply.** Each node declares the codec(s) it can apply
-(`set_apply_codec`/`_codec2`/`_codec3`): ESP32 accepts `full` + `sequential` (+ `in-place`, + `sequential+LZMA`), nRF52 accepts
+(`set_apply_codec`/`_codec2`/`_codec3`): ESP32 accepts `full` + `sequential` + `sequential+LZMA`, nRF52 accepts
 `full` + `in-place` (+ `in-place+LZMA` when its bootloader's `codec_mask` has bit 4). `CODEC_FULL` is always acceptable. A `.mota` with an unsupported codec is rejected at
 discovery time, before any blocks are requested.
 
@@ -717,8 +717,7 @@ running firmware is not advertised/served and a completed full download is not r
 offered (the previous delta above, re-seeded delta downloads, `ota host`), and so is anything the operator
 attaches (`ota folder`). Note: `ota pull <#> folder` (capture a remote node's exact firmware) needs that node
 to serve its own image: set `ota config serve all` on it first. Prefs saved by firmware that had `all` as its
-default keep `all` until changed. On ESP32 not for in-place deltas (codec 2: the in-place
-workspace erases more of the slot).
+default keep `all` until changed. On ESP32 only sequential deltas (codec 1 / 3).
 
 ### 8.10 Region scope (`ota config region`)
 

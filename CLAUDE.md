@@ -62,7 +62,7 @@ editor, `SensorManager::powersaving_enabled`, FUNDING.yml (IoTThinks).
 - **Format v3**: fixed 233-byte manifest, 8-byte merkle digests, signed `payload_hash`. Codecs:
   0 full, 1 detools sequential (CRLE), 2 detools in-place (nRF52), 3 = codec 1's patch wrapped in
   "LZMA alone" (lc0 lp0 pb0, 4 KB dict, real size in header bytes 5..12), 4 = codec 2's patch wrapped the same way,
-  5 = nRF52 bootloader image. ESP32 installs 0/1/2/3. nRF52 installs 2, plus 4 and 5 when its bootloader's `MOTABLDR`
+  5 = nRF52 bootloader image. ESP32 installs 0/1/3. nRF52 installs 2, plus 4 and 5 when its bootloader's `MOTABLDR`
   marker says so (`ota self`: `codecs=0x34`); 5 only on repeater/sensor builds, only signed, and only installed by
   `ota install` / `ota update`. An older bootloader needs `ota install force`. Packagers pick the smaller of CRLE
   and LZMA.

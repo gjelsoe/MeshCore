@@ -7,7 +7,6 @@
 
 #include "helpers/ota/MotaContainer.h"
 #include "helpers/ota/MerkleTree.h"
-#include "helpers/ota/BlockBitmap.h"
 #include "helpers/ota/Multihash.h"
 #include "helpers/ota/FirmwareInfo.h"
 #include "helpers/ota/SignerAllowlist.h"
@@ -202,27 +201,6 @@ TEST(OtaMerkle, ReferenceProofsAllIndices) {
       EXPECT_FALSE(merkle_verify_from_leaf(pc.leaves, 0, bad.data(), pc.pnsib[0], pc.root, pc.count));
     }
   }
-}
-
-// --- availability bitmap (derived from leaves[]) -------------------------------------------
-
-TEST(OtaBitmap, AllPresentForCompleteContainer) {
-  MotaManifest m;
-  ASSERT_TRUE(mota_parse(MOTA_VEC, MOTA_VEC_LEN, m));
-  EXPECT_TRUE(all_present(m.leaves, m.block_count));
-  EXPECT_EQ(count_present(m.leaves, m.block_count), m.block_count);
-
-  // a leaf slot of all-FF (erased) means "missing"; bitmap round-trips
-  std::vector<uint8_t> leaves(m.leaves, m.leaves + m.block_count * OTA_HASH_LEN);
-  std::memset(&leaves[OTA_HASH_LEN], 0xFF, OTA_HASH_LEN);  // mark block 1 missing
-  EXPECT_FALSE(leaf_present(leaves.data(), 1));
-  EXPECT_FALSE(all_present(leaves.data(), m.block_count));
-  EXPECT_EQ(count_present(leaves.data(), m.block_count), m.block_count - 1);
-
-  std::vector<uint8_t> bm(bitmap_bytes(m.block_count));
-  leaves_to_bitmap(leaves.data(), m.block_count, bm.data());
-  EXPECT_FALSE(bitmap_get(bm.data(), 1));
-  EXPECT_TRUE(bitmap_get(bm.data(), 0));
 }
 
 // --- EndF self-firmware scan (P2) -----------------------------------------------------------

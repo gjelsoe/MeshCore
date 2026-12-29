@@ -13,10 +13,8 @@
     #include "detools/detools.h" // vendored detools 0.53.0 embeddable decoder (CRLE-only build)
     #include "OtaLzma.h"          // LZMA wrapper around the detools patch (CODEC_DETOOLS_SEQUENTIAL_LZMA)
   }
-  #if defined(OTA_FLASH_STORE)
-    #include "OtaStoreFlashEsp32.h"   // flash-staged container (delta patch / full image in the slot)
-    #include "OtaSelf.h"              // SelfFwInfo / ota_self_firmware (running-image base_hash gate)
-  #endif
+  #include "OtaStoreFlashEsp32.h"   // flash-staged container (delta patch / full image in the slot)
+  #include "OtaSelf.h"              // SelfFwInfo / ota_self_firmware (running-image base_hash gate)
 #elif defined(NRF52_PLATFORM)
   #include "OtaVerify.h"
   #include "OtaSelf.h"
@@ -42,12 +40,8 @@ namespace ota {
 struct DetoolsCtx {
   const esp_partition_t* base;    // delta base (running image), read at absolute `from_pos`
   long           from_pos;        // absolute byte offset into `base`
-#if defined(OTA_FLASH_STORE)
   OtaStoreFlashEsp32* store;      // staged container; patch = payload region [patch_base, +patch_len)
   uint32_t       patch_base;      // container offset where the payload (patch) begins
-#else
-  const uint8_t* patch;           // .mota payload held wholly in RAM (RAM store; bring-up/host)
-#endif
   uint32_t       patch_len;
   uint32_t       patch_pos;
   OtaLzmaReader* lz = nullptr;    // codec 3: the payload is LZMA-wrapped; detools reads the unwrapped patch
@@ -74,22 +68,14 @@ static int dt_from_seek(void* arg, int offset) {          // detools uses relati
 static bool dt_payload_read(void* arg, uint32_t off, uint8_t* buf, uint32_t n) {
   DetoolsCtx* c = (DetoolsCtx*)arg;
   if (off + n > c->patch_len) return false;
-#if defined(OTA_FLASH_STORE)
   if (!c->store->read(c->patch_base + off, buf, n)) { c->io_ok = false; return false; }
-#else
-  memcpy(buf, c->patch + off, n);
-#endif
   return true;
 }
 static int dt_patch_read(void* arg, uint8_t* buf, size_t size) {
   DetoolsCtx* c = (DetoolsCtx*)arg;
   if (c->lz) return c->lz->read(buf, (uint32_t)size) ? DETOOLS_OK : -DETOOLS_IO_FAILED;
   if (c->patch_pos + size > c->patch_len) return -DETOOLS_IO_FAILED;
-#if defined(OTA_FLASH_STORE)
   if (!c->store->read(c->patch_base + c->patch_pos, buf, size)) { c->io_ok = false; return -DETOOLS_IO_FAILED; }
-#else
-  memcpy(buf, c->patch + c->patch_pos, size);
-#endif
   c->patch_pos += (uint32_t)size;
   return DETOOLS_OK;
 }
@@ -101,127 +87,6 @@ static int dt_to_write(void* arg, const uint8_t* buf, size_t size) {
   return DETOOLS_OK;
 }
 
-#if defined(OTA_FLASH_STORE)
-// --- in-place delta on ESP32 (codec 2) ----------------------------------------------------------
-// A single in-place `.mota` can target BOTH nRF52 (bootloader applies it) and ESP32. On ESP32 the
-// inactive slot is used as the in-place working memory: we copy the running image (the base) into the
-// slot's bottom-staged-container-FREE region [0, write_start), then run detools' in-place decoder over
-// that region (it reads the base, erases segments, writes the target back), reading the patch from the
-// staged container's payload (which lives at/below write_start, disjoint from the working region). The
-// decoded image is hashed against the signed image_hash BEFORE arming, so a bad decode never boots; the
-// callbacks are bounded to [0, write_start) so they fail gracefully instead of touching the patch.
-// (Sequential is still preferred on ESP32 — it streams straight to the slot with no base-copy; in-place
-// exists only for single-artifact distribution. Requires the patch built with --inplace-segment 4096.)
-struct InPlaceCtx {
-  const esp_partition_t* slot;    // in-place working memory = slot[0, mem_max)
-  uint32_t       mem_max;         // = container write_start; accesses beyond this are refused
-  OtaStoreFlashEsp32* store;      // staged container; patch = payload region [patch_base, +patch_len)
-  uint32_t       patch_base, patch_len, patch_pos;
-  int            step;            // detools resume cursor (RAM; no cross-reboot resume of the apply)
-  bool           io_ok;
-  const char*    fail;            // first failure point (diagnostic), nullptr until set
-  uint32_t       fa, fn; int frc;  // failing addr / len / esp_err
-};
-static inline int ip_fail(InPlaceCtx* c, const char* w, uint32_t a, size_t n, int rc) {
-  if (!c->fail) { c->fail = w; c->fa = a; c->fn = (uint32_t)n; c->frc = rc; }
-  c->io_ok = false; return -DETOOLS_IO_FAILED;
-}
-static int ip_mem_read(void* a, void* dst, uintptr_t src, size_t n) {
-  InPlaceCtx* c = (InPlaceCtx*)a;
-  if ((uint32_t)src + n > c->mem_max) return ip_fail(c, "rd>max", (uint32_t)src, n, 0);
-  int rc = esp_partition_read(c->slot, (size_t)src, dst, n);
-  if (rc != ESP_OK) return ip_fail(c, "rd", (uint32_t)src, n, rc);
-  return DETOOLS_OK;
-}
-static int ip_mem_write(void* a, uintptr_t dst, void* src, size_t n) {
-  InPlaceCtx* c = (InPlaceCtx*)a;
-  if ((uint32_t)dst + n > c->mem_max) return ip_fail(c, "wr>max", (uint32_t)dst, n, 0);
-  int rc = esp_partition_write(c->slot, (size_t)dst, src, n);
-  if (rc != ESP_OK) return ip_fail(c, "wr", (uint32_t)dst, n, rc);
-  return DETOOLS_OK;
-}
-static int ip_mem_erase(void* a, uintptr_t addr, size_t n) {
-  InPlaceCtx* c = (InPlaceCtx*)a;
-  // esp_partition_erase_range requires a SECTOR-aligned size; detools' final in-place segment is partial
-  // (the image tail past the last full sector). addr is sector-aligned (== --inplace-segment), so round
-  // the length UP to a full sector. The over-erased bytes are scratch beyond image_size (never hashed),
-  // and — since detools processes high→low and erases-before-writing — they are never live patch data.
-  const uint32_t SEC = 4096;
-  if ((uint32_t)addr % SEC != 0) return ip_fail(c, "er!align", (uint32_t)addr, n, 0);
-  uint32_t len = ((uint32_t)n + SEC - 1) & ~(SEC - 1);
-  if ((uint32_t)addr + len > c->mem_max) return ip_fail(c, "er>max", (uint32_t)addr, len, 0);
-  int rc = esp_partition_erase_range(c->slot, (size_t)addr, len);
-  if (rc != ESP_OK) return ip_fail(c, "er", (uint32_t)addr, len, rc);
-  return DETOOLS_OK;
-}
-static int ip_step_set(void* a, int s) { ((InPlaceCtx*)a)->step = s; return DETOOLS_OK; }
-static int ip_step_get(void* a, int* s) { *s = ((InPlaceCtx*)a)->step; return DETOOLS_OK; }
-static int ip_patch_read(void* a, uint8_t* b, size_t n) {
-  InPlaceCtx* c = (InPlaceCtx*)a;
-  if (c->patch_pos + n > c->patch_len) return ip_fail(c, "patch>len", c->patch_pos, n, 0);
-  if (!c->store->read(c->patch_base + c->patch_pos, b, n)) return ip_fail(c, "patch_rd", c->patch_pos, n, 0);
-  c->patch_pos += (uint32_t)n;
-  return DETOOLS_OK;
-}
-
-static bool esp32_inplace_apply(OtaStoreFlashEsp32& store, const MotaManifest& m, ApplyState& st, char* msg) {
-  const esp_partition_t* slot = store.partition();
-  const esp_partition_t* base = esp_ota_get_running_partition();
-  if (!slot || !base) { strcpy(msg, "no slot/base partition"); return false; }
-  SelfFwInfo fi;
-  if (!ota_self_firmware(fi) || !fi.valid) { strcpy(msg, "cannot read running firmware (no EndF)"); return false; }
-  if (!m.base_hash || memcmp(m.base_hash, fi.body_hash, 8) != 0) { strcpy(msg, "not built for the running firmware (base mismatch)"); return false; }
-  uint32_t mem_max = store.write_start();          // working region [0, mem_max); the patch sits at/above it
-  if (mem_max == 0) { strcpy(msg, "in-place needs a bottom-staged container"); return false; }
-  if (fi.image_len > mem_max || m.image_size > mem_max) { strcpy(msg, "in-place region too small for base/image"); return false; }
-
-  // load the base (running image) into the working region [0, base_len), sector by sector (erase + copy)
-  uint8_t buf[512];
-  for (uint32_t off = 0; off < fi.image_len; ) {
-    uint32_t sec = off & ~(4096u - 1);
-    if (esp_partition_erase_range(slot, sec, 4096) != ESP_OK) { strcpy(msg, "base erase failed"); return false; }
-    uint32_t secend = sec + 4096; if (secend > fi.image_len) secend = fi.image_len;
-    for (uint32_t p = (off > sec ? off : sec); p < secend; ) {
-      uint32_t n = secend - p; if (n > sizeof(buf)) n = sizeof(buf);
-      if (esp_partition_read(base, p, buf, n) != ESP_OK || esp_partition_write(slot, p, buf, n) != ESP_OK) {
-        strcpy(msg, "base copy failed"); return false; }
-      p += n;
-    }
-    off = secend;
-  }
-
-  // patch in place over the working region; patch streamed from the staged container payload
-  InPlaceCtx c;
-  c.slot = slot; c.mem_max = mem_max; c.store = &store;
-  c.patch_base = store.meta_bytes(); c.patch_len = m.payload_size; c.patch_pos = 0; c.step = 0; c.io_ok = true;
-  c.fail = nullptr; c.fa = c.fn = 0; c.frc = 0;
-  int r = detools_apply_patch_in_place_callbacks(ip_mem_read, ip_mem_write, ip_mem_erase,
-                                                 ip_step_set, ip_step_get, ip_patch_read,
-                                                 (size_t)m.payload_size, &c);
-  if (r < 0 || !c.io_ok) {
-    if (c.fail) sprintf(msg, "in-place decode err %d @%s a=%u n=%u rc=%d max=%u", r, c.fail,
-                        (unsigned)c.fa, (unsigned)c.fn, c.frc, (unsigned)mem_max);
-    else sprintf(msg, "in-place decode err %d", r);
-    return false;
-  }
-  if ((uint32_t)r != m.image_size) { sprintf(msg, "in-place size %u!=%u", (unsigned)r, (unsigned)m.image_size); return false; }
-
-  // verify the decoded slot image against the signed image_hash BEFORE arming (mismatch -> never boots)
-  SHA256 sha;
-  for (uint32_t off = 0; off < m.image_size; ) {
-    uint32_t n = m.image_size - off; if (n > sizeof(buf)) n = sizeof(buf);
-    if (esp_partition_read(slot, off, buf, n) != ESP_OK) { strcpy(msg, "slot read failed"); return false; }
-    sha.update(buf, n); off += n;
-  }
-  uint8_t hh[32]; sha.finalize(hh, 32);
-  st.slot_ok = (memcmp(hh, m.image_hash, 32) == 0);
-  if (!st.slot_ok) { strcpy(msg, "image_hash MISMATCH after in-place decode"); return false; }
-  if (esp_ota_set_boot_partition(slot) != ESP_OK) { strcpy(msg, "set_boot failed"); return false; }
-  sprintf(msg, "verified%s; in-place decoded %u B, image hash OK — armed, rebooting to apply",
-          m.is_signed() ? " (signer trusted)" : " (unsigned)", (unsigned)m.image_size);
-  return true;
-}
-
 // Apply the `.mota` staged in the inactive slot by OtaStoreFlashEsp32 (no contiguous RAM copy).
 //   FULL: the payload was streamed straight to slot offset 0 during the fetch -> hash the slot image
 //         and compare to the signed image_hash, then arm. No decode, no copy.
@@ -229,9 +94,6 @@ static bool esp32_inplace_apply(OtaStoreFlashEsp32& store, const MotaManifest& m
 //         slot's bottom); the reconstructed image is written to the inactive slot via esp_ota_write and
 //         hashed vs image_hash. esp_ota_begin only erases [0, image_size], which the fetch-time fit
 //         check kept below the bottom-staged container, so the patch survives while we decode over it.
-//   DELTA (in-place): copy the running image into the slot's working region then patch in place
-//         (esp32_inplace_apply); image_hash-gated before arming. Lets one in-place .mota target both
-//         ESP32 and nRF52. Sequential is still preferred on ESP32 (no base-copy).
 // The result is verified (signature/trust up front, image_hash after) and the slot armed; the caller
 // reboots once the confirmation reply has gone out.
 bool ota_apply_detools_mota(OtaStoreFlashEsp32& store, const SignerAllowlist& allow, ApplyState& st, char* msg) {
@@ -279,7 +141,6 @@ bool ota_apply_detools_mota(OtaStoreFlashEsp32& store, const SignerAllowlist& al
   }
 
   // ---- DELTA ----
-  if (m.codec_id == CODEC_DETOOLS_INPLACE) return esp32_inplace_apply(store, m, st, msg);  // single-artifact codec
   if (m.codec_id != CODEC_DETOOLS_SEQUENTIAL && m.codec_id != CODEC_DETOOLS_SEQUENTIAL_LZMA) {
     strcpy(msg, "unknown delta codec"); return false; }
 
@@ -323,70 +184,10 @@ bool ota_apply_detools_mota(OtaStoreFlashEsp32& store, const SignerAllowlist& al
   return true;
 }
 
-#else  // !OTA_FLASH_STORE: RAM-staged apply (whole .mota in a contiguous RAM buffer; bring-up/host)
-
-bool ota_apply_detools_mota(const uint8_t* buf, uint32_t len, const SignerAllowlist& allow,
-                            ApplyState& st, char* msg) {
-  st = ApplyState();
-  MotaManifest m;
-  if (!mota_parse(buf, len, m)) { strcpy(msg, "no valid .mota (parse failed)"); return false; }
-  if (m.is_full() || (m.codec_id != CODEC_DETOOLS_SEQUENTIAL && m.codec_id != CODEC_DETOOLS_SEQUENTIAL_LZMA)) {
-    strcpy(msg, "not a detools-sequential delta"); return false; }
-  st.image_size = m.image_size;
-  memcpy(st.image_hash, m.image_hash, 32);
-  st.manifest_ok = true;
-  if (m.is_signed()) {
-    mesh::Identity signer(m.signer_pubkey);
-    st.sig_ok = signer.verify(m.signature, m.manifest_start, (int)m.signed_len);
-    st.trusted = st.sig_ok && allow.contains(m.signer_pubkey);
-    if (!st.sig_ok)  { strcpy(msg, "bad signature"); return false; }
-    if (!st.trusted) { strcpy(msg, "untrusted signer (pubkey not in allowlist)"); return false; }
-  }
-  const esp_partition_t* base = esp_ota_get_running_partition();
-  const esp_partition_t* out  = esp_ota_get_next_update_partition(nullptr);
-  if (!base || !out) { strcpy(msg, "no A/B slot"); return false; }
-  st.slot_addr = out->address; st.slot_size = out->size;
-  if (m.image_size > out->size) { strcpy(msg, "image > slot"); return false; }
-  esp_ota_handle_t h;
-  if (esp_ota_begin(out, m.image_size, &h) != ESP_OK) { strcpy(msg, "ota_begin failed"); return false; }
-  SHA256 sha;
-  DetoolsCtx ctx;
-  ctx.base = base; ctx.from_pos = 0;
-  ctx.patch = m.payload; ctx.patch_len = m.payload_size; ctx.patch_pos = 0;
-  ctx.out = h; ctx.sha = &sha; ctx.out_pos = 0; ctx.io_ok = true;
-  OtaLzmaReader lz;
-  size_t patch_size = m.payload_size;
-  if (m.codec_id == CODEC_DETOOLS_SEQUENTIAL_LZMA) {
-    if (!lz.begin(dt_payload_read, &ctx, m.payload_size)) { esp_ota_abort(h); strcpy(msg, "LZMA header bad / dict too large / no memory"); return false; }
-    ctx.lz = &lz; patch_size = lz.unpacked_size();
-  }
-  int r = detools_apply_patch_callbacks(dt_from_read, dt_from_seek, dt_patch_read,
-                                        patch_size, dt_to_write, &ctx);
-  if (r < 0 || !ctx.io_ok) { esp_ota_abort(h); sprintf(msg, "detools err %d @%u/%u",
-                             ctx.io_ok ? r : -DETOOLS_IO_FAILED, (unsigned)ctx.out_pos, (unsigned)m.image_size); return false; }
-  if ((uint32_t)r != m.image_size || ctx.out_pos != m.image_size) {
-    esp_ota_abort(h); sprintf(msg, "size mismatch %u!=%u", (unsigned)ctx.out_pos, (unsigned)m.image_size); return false; }
-  uint8_t hh[32]; sha.finalize(hh, 32);
-  st.slot_ok = (memcmp(hh, m.image_hash, 32) == 0);
-  if (!st.slot_ok) { esp_ota_abort(h); strcpy(msg, "image_hash MISMATCH after decode"); return false; }
-  if (esp_ota_end(h) != ESP_OK) { strcpy(msg, "ota_end failed"); return false; }
-  if (esp_ota_set_boot_partition(out) != ESP_OK) { strcpy(msg, "set_boot failed"); return false; }
-  sprintf(msg, "verified%s; decoded %u B, image hash OK — armed, rebooting to apply",
-          m.is_signed() ? " (signer trusted)" : " (unsigned)", (unsigned)m.image_size);
-  return true;
-}
-#endif // OTA_FLASH_STORE
-
-bool ota_apply_mota_nrf52(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg, bool) {
-  st = ApplyState(); strcpy(msg, "nRF52-only (ESP32 uses ota_apply_detools_mota)"); return false;
-}
-
 void ota_reboot_to_apply() { esp_restart(); }  // boots the slot armed by ota_apply_detools_mota; no return
 
 #elif defined(NRF52_PLATFORM)  // single-slot: verify + mark APPROVED + hand off to the bootloader
 
-// ESP32 A/B-only entry point, unsupported on nRF52.
-bool ota_apply_detools_mota(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg) { st = ApplyState(); strcpy(msg, "use ota_apply_mota_nrf52"); return false; }
 
 // Default for every build: ExtraFS (companion) or unknown, so stage below 0xD3000. Repeater and sensor
 // main.cpp override this (they keep 0xD4000..0xED000 free), see mota_nrf52_stage_top().
@@ -535,8 +336,6 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
 
 #else  // native / other platforms
 
-bool ota_apply_detools_mota(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg) { st = ApplyState(); strcpy(msg, "unsupported"); return false; }
-bool ota_apply_mota_nrf52(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg, bool) { st = ApplyState(); strcpy(msg, "unsupported"); return false; }
 void ota_reboot_to_apply() {}
 uint8_t ota_bootloader_last_rc() { return 0; }
 

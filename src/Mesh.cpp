@@ -177,18 +177,7 @@ void Mesh::loop() {
       oc.install_force = false;
       if (!oc.apply_pending && oc.manager.fetchState() == ota::OtaManager::COMPLETE && !oc.manager.hosting()) {
         char msg[ota::OTA_APPLY_MSG_MAX];
-#if defined(OTA_TRACE) && defined(NRF52_PLATFORM)
-        char tb[56]; snprintf(tb, sizeof tb, "install: stack free min=%u words (before)",
-                              (unsigned)uxTaskGetStackHighWaterMark(nullptr));
-        OTA_MARK(tb);
-#endif
         oc.apply_fetched(msg, true, force);   // sets apply_pending on success, else last_refusal (shown by `ota status`)
-#if defined(OTA_TRACE) && defined(NRF52_PLATFORM)
-        snprintf(tb, sizeof tb, "install: stack free min=%u words (after)",
-                 (unsigned)uxTaskGetStackHighWaterMark(nullptr));
-        OTA_MARK(tb);
-        OTA_MARK(msg);
-#endif
       }
     }
     if (oc.apply_pending) {

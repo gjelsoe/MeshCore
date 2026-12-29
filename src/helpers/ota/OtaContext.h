@@ -14,7 +14,9 @@
 #include "OtaRegion.h"        // `ota config region`: flood scope of the OTA packets this node sends
 #include "OtaAirtime.h"       // `ota config airtime`: OTA share of the node's TX duty budget
 #include "OtaFastLane.h"      // `ota config fastlane`: move an operator transfer to a faster side channel
-#include "OtaTrace.h"         // OTA_MARK: optional install-path trace (-D OTA_TRACE), no-op otherwise
+#if (defined(NRF52_PLATFORM) || defined(ESP32_PLATFORM)) && !defined(OTA_FLASH_STORE)
+  #error "ENABLE_OTA needs -D OTA_FLASH_STORE=1 on this platform"
+#endif
 #if defined(NRF52_PLATFORM) && defined(OTA_FLASH_STORE)
   #include "OtaStoreFlashNrf52.h"
 #elif defined(ESP32_PLATFORM) && defined(OTA_FLASH_STORE)
@@ -38,7 +40,8 @@
 // COMPLETE container must persist so the bootloader can apply it after reboot. A flash page-erase halts
 // the CPU (~85 ms) and starves the LoRa RX, so the store COALESCES writes to the 4 KB page (the erase
 // unit) and commits each page once, off the per-packet path (see OtaManager.h) — RAM stays O(one page).
-// (v1 has no mid-transfer resume; an interrupted fetch simply restarts.) ESP32/native use the RAM store.
+// (v1 has no mid-transfer resume; an interrupted fetch simply restarts.) ESP32 stages in the inactive slot;
+// the RAM store is only for the tests and for platforms without an install path.
 
 namespace mesh {
 namespace ota {
@@ -161,10 +164,10 @@ struct OtaContext {
     bool ok;
 #if defined(NRF52_PLATFORM)
     ok = ota_apply_mota_nrf52(fetch_store.data(), fetch_store.staged_size(), allow, apply_st, msg, allow_older_bl);
-#elif defined(ESP32_PLATFORM) && defined(OTA_FLASH_STORE)
+#elif defined(ESP32_PLATFORM)
     ok = ota_apply_detools_mota(fetch_store, allow, apply_st, msg);
 #else
-    ok = ota_apply_detools_mota(fetch_store.data(), fetch_store.staged_size(), allow, apply_st, msg);
+    strcpy(msg, "installing is not supported on this platform"); ok = false;
 #endif
     if (ok) apply_pending = true;
     if (ok) last_refusal[0] = 0;
@@ -282,8 +285,7 @@ struct OtaContext {
     }
 #elif defined(ESP32_PLATFORM)
     manager.set_apply_codec(CODEC_DETOOLS_SEQUENTIAL);   // preferred (streams straight to the slot)
-    manager.set_apply_codec2(CODEC_DETOOLS_INPLACE);     // also accepted -> a single in-place .mota fits both
-    manager.set_apply_codec3(CODEC_DETOOLS_SEQUENTIAL_LZMA);   // smaller on the air; unwrapped while applying
+    manager.set_apply_codec2(CODEC_DETOOLS_SEQUENTIAL_LZMA);   // smaller on the air; unwrapped while applying
 #endif
     manager.set_fetch_store(&fetch_store);
     manager.set_manifest_gate(ota_manifest_gate, this);   // nudged updates: signed + allowlisted only
