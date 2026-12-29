@@ -64,7 +64,7 @@ ota stats
 ```
 
 On a remote node this is **admin-only** (the remote command console requires the admin password) — send it
-from the app's repeater command screen, or the WiFi/serial OTA console.
+from the app's repeater command screen, or the USB serial console.
 
 ### 2. Find updates available near me
 

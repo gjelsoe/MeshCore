@@ -24,6 +24,9 @@
 #endif
 #if defined(OTA_FOLDER_SERIAL)
   #include "MotaSourceSerial.h"   // relay an external folder served by a host daemon over the USB serial
+  #if defined(OTA_FOLDER_PULL)
+    #include "FolderMotaStore.h"  // ... and the way back: capture a .mota onto that folder
+  #endif
   #ifndef OTA_FOLDER_SERIAL_STREAM
     #define OTA_FOLDER_SERIAL_STREAM Serial      // default: the same USB console the CLI uses (no extra HW)
   #endif
@@ -111,11 +114,11 @@ struct OtaContext {
 
 #if defined(OTA_FOLDER_PULL)
   // ---- Pull destinations (`ota pull <#> <dest>`): where a fetched .mota is staged. `flash` (fetch_store,
-  //      always present) or `folder` — an external host folder over the seeder link, registered by the app
-  //      while a motatool `serve` connection is attached (else no `folder` dest is offered). Captures the
+  //      always present) or `folder` — an external host folder over the seeder link, registered by
+  //      attach_folder() (`ota folder on`; else no `folder` dest is offered). Captures the
   //      container to the host as <mid>.mota so an exact firmware copy can be pulled for delta-building. ----
   FolderMotaStore* folder_dest = nullptr;   // non-null == a folder destination is currently connected
-  char     folder_dest_info[24] = {0};      // human id of the link (e.g. "tcp 192.168.4.5", "serial")
+  char     folder_dest_info[24] = {0};      // human id of the link (e.g. "serial")
   void set_folder_dest(FolderMotaStore* fs, const char* info) {
     folder_dest = fs;
     strncpy(folder_dest_info, info ? info : "?", sizeof(folder_dest_info) - 1);
@@ -229,12 +232,23 @@ struct OtaContext {
     manager.clear_sources();                                   // idempotent re-attach
     if (!manager.add_source(&src)) { strncpy(msg, "ERR no free source slot", cap); return false; }
     folder_active = true;
+#if defined(OTA_FOLDER_PULL)
+    static FolderMotaStore dest(OTA_FOLDER_SERIAL_STREAM, 3000);
+    set_folder_dest(&dest, "serial");
+    // a folder pull that PAUSED when the link dropped: the host still holds the partial, go on with it
+    if (manager.fetchState() == OtaManager::PAUSED && !manager.parked()) manager.resumeStaged(nullptr);
+#endif
     snprintf(msg, cap, "OK folder attached (serial) — serving %u mOTA total (own fw + folder)",
              (unsigned)manager.servedCount());
     return true;
   }
 #endif
-  void detach_folder() { manager.clear_sources(); folder_active = false; }
+  void detach_folder() {
+    manager.clear_sources(); folder_active = false;
+#if defined(OTA_FOLDER_PULL)
+    clear_folder_dest();
+#endif
+  }
   // The host of the attached folder stopped answering (see SerialMotaSource::dead): detach, so peers stop
   // being offered motas we can no longer read, and say so on the console (the push page re-attaches if it is
   // still there). Returns true when it detached; the caller re-announces. Polled from the mesh loop.
