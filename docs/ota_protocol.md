@@ -376,7 +376,7 @@ Message types:
 | `OTA_DATA`         | 0x07 | flood  | one self-describing fragment of a block's data |
 | `OTA_REQ_PROOF`    | 0x08 | flood  | request the merkle proof for one block |
 | `OTA_PROOF`        | 0x09 | flood  | the merkle proof for one block |
-| `OTA_GET_LEAVES`   | 0x0A | flood  | request the target's `leaves[]` fragments (`want_mask`) — warm-start only |
+| `OTA_GET_LEAVES`   | 0x0A | flood  | request the target's `leaves[]` fragments (`want_mask`) — warm-start only (`OTA_FOLDER_PULL`) |
 | `OTA_LEAVES`       | 0x0B | flood  | a fragment of the `leaves[]` array (for host-side seed leaf-diff) |
 | `OTA_NUDGE`        | 0x0C | flood  | ask ONE node (by pubkey prefix) to fetch [+ install] one `manifest_id` (§8.7) |
 
@@ -498,7 +498,7 @@ OTA_GET_LEAVES:    manifest_id[4]  want_mask(uint16)   # bit k = send leaves fra
 OTA_LEAVES:        manifest_id[4]  frag_idx(1)  frag_total(1)  bytes[]      # up to OTA_LEAVES_FRAG=176 leaf bytes
 ```
 
-- **Warm-start / leaf-diff (`OTA_GET_LEAVES`/`OTA_LEAVES`) — host folder-capture only.** Capturing a
+- **Warm-start / leaf-diff (`OTA_GET_LEAVES`/`OTA_LEAVES`) — host folder-capture only, builds with `-D OTA_FOLDER_PULL`.** Capturing a
   device's firmware into a host folder is slow (a full image is hundreds of blocks). Because
   builds here are non-deterministic, you cannot reproduce the exact target on the host — but a *similar*
   build (e.g. a fresh recompile) is ~99% identical. So the host, given a seed `<similar.mota>`, stages that
@@ -508,8 +508,9 @@ OTA_LEAVES:        manifest_id[4]  frag_idx(1)  frag_total(1)  bytes[]      # up
   manifest root (authenticate), then (3) keep every seeded block whose leaf matches and pull full `OTA_DATA`
   only for the blocks that differ. The `want_mask` is a fixed **uint16**, so `leaves[]` is capped at
   `OTA_LEAVES_MAXFRAG=16` fragments of 22 leaves (`OTA_DIFF_MAX_BLOCKS=352` blocks); larger images just fall back to a full
-  fetch. **Normal P2P nodes never use this** — they target only the blocks they want; the only always-on part
-  is answering `OTA_GET_LEAVES` with leaves the node already holds, so any node's firmware can be captured.
+  fetch. Off by default: a normal build neither sends nor answers `OTA_GET_LEAVES` (it still relays both messages), so
+  the node that is copied needs the flag too. Without an answer the `validate` pull ends as FAILED; a plain `folder`
+  pull needs nothing special from the other node.
 
 - **Block ⇆ fragments:** a 1 KB block is split into self-describing `OTA_DATA` fragments. `frag_off` is the
   byte offset of `data` within the block, so the global position is `block_idx*block_size + frag_off` —
@@ -894,7 +895,8 @@ verify everything). The serve side (`OtaManager`) keeps a lightweight registry o
 resident "views": `view0` (its own firmware) and one on-demand view loaded from a source when a request
 targets an external mota. Every fetch message carries `manifest_id`, so dispatch is a registry lookup.
 
-The same host-folder link is also a **pull destination** (the reverse direction): `ota pull <#> folder`
+In a build with `-D OTA_FOLDER_PULL` (off by default, no host program supports it today) the same host-folder link is
+also a **pull destination** (the reverse direction): `ota pull <#> folder`
 fetches a `.mota` off the mesh and streams it onto the host as `<mid>.mota` via the seeder STORAGE ops
 (`OP_STAT/BEGIN/WRITE/SREAD/FIN`, see `MotaSeederProto.h`), using a `FolderMotaStore` as the fetch's
 `OtaStore` instead of RAM/flash. This captures an exact copy of a device's firmware — e.g. to build a delta
@@ -981,7 +983,8 @@ the recommended user-facing forms. Output is plain-language (a user-facing guide
 ota help | ?                       list the commands
 ota status | st  (or bare `ota`)   plain-language: running fw, the one fetch session (state/%/id), serving, keys
 ota ls | neighbors | nbrs | updates | n   discovered updates (queries sources; rows arrive async via OTA_HAVE)
-ota get | pull | download <#|mid8> fetch a chosen mOTA (manual; works regardless of autofetch)
+ota get | pull | download <#|mid8> flash   fetch a chosen mOTA (manual; works regardless of autofetch)
+                                   (folder [validate]: to the host folder instead, -D OTA_FOLDER_PULL builds, §10)
 ota install | apply | applydelta   verify + approve + (ESP32) apply / (nRF52) reboot-to-bootloader
 ota install force                  the same, and accept a bootloader image older than the running one (codec 5)
 ota cancel | drop | stop           drop the current fetch session (frees the slot; stops re-seeding)

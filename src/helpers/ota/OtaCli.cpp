@@ -1,7 +1,9 @@
 #include "OtaCli.h"
 #include "OtaBootGuard.h"
 #include "OtaContext.h"
+#if defined(OTA_FOLDER_PULL)
 #include "FolderMotaStore.h"   // `ota pull <#> folder` destination (set_mid on the connected folder store)
+#endif
 #include "OtaSelf.h"
 #include "OtaFit.h"       // ota_fit_short(): why autofetch skipped an update
 #include "OtaTargets.h"   // ota_target_env_name(): human-readable name for a target_id (no string on the wire)
@@ -320,12 +322,13 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
   } else if (is_cmd(a, "pull|get|download", &rest)) {
     const char* p = rest; while (*p == ' ') p++;
     // split into "<selector> [destination]": selector = #N / N (catalogue index) or mid hex; destination =
-    // flash | folder (MANDATORY — `folder` captures the .mota onto the connected motatool folder as <mid>.mota).
+    // flash, or with OTA_FOLDER_PULL also folder (captures the .mota onto the connected host folder as <mid>.mota).
+    // It is MANDATORY.
     char selstr[24]; int i = 0;
     while (p[i] && p[i] != ' ' && i < (int)sizeof(selstr) - 1) { selstr[i] = p[i]; i++; }
     selstr[i] = 0;
     const char* dst = p + i; while (*dst == ' ') dst++;
-    if (selstr[0] == 0) { strcpy(reply, "usage: ota pull <#> <flash|folder>   (see `ota ls`)"); return true; }
+    if (selstr[0] == 0) { strcpy(reply, "usage: ota get <#> flash   (see `ota ls`)"); return true; }
     // resolve the catalogue row (index or explicit manifest_id)
     const OtaManager::CatRow* sel = nullptr; uint8_t mid[4];
     bool isnum = (selstr[0] == '#');
@@ -338,33 +341,39 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
         if (memcmp(c.manager.catalogRow(k)->mid, mid, 4) == 0) { sel = c.manager.catalogRow(k); break; }
     }
     if (!sel) { strcpy(reply, "ERR no such update (see the numbers in `ota ls`)"); return true; }
-    // destination is MANDATORY: with none given, show the choices (flash always; folder iff a link is up).
+    // no destination given: show the choices (flash always; folder iff a link is up)
     if (*dst == 0) {
-      if (c.folder_dest)
-        snprintf(reply, 160, "choose a destination: `ota pull %s flash` | `ota pull %s folder`  (folder: %s)",
+#if defined(OTA_FOLDER_PULL)
+      if (c.folder_dest) {
+        snprintf(reply, 160, "choose a destination: `ota get %s flash` | `ota get %s folder`  (folder: %s)",
                  selstr, selstr, c.folder_dest_info);
-      else
-        snprintf(reply, 160, "choose a destination: `ota pull %s flash`  (folder: none connected — motatool serve)",
-                 selstr);
+        return true;
+      }
+#endif
+      snprintf(reply, 160, "say where to put it: `ota get %s flash`", selstr);
       return true;
     }
     if (c.apply_pending) { strcpy(reply, "ERR busy applying"); return true; }
-    // a pull reuses the staging store (and a folder pull switches it): never silently end a hosting / import
+    // a pull reuses the staging store (a folder pull switches it): never silently end a hosting / import
     if (c.manager.host_state() != OtaManager::HOST_NONE) {
       strcpy(reply, "ERR this node is hosting a .mota for other nodes (`ota host drop` first)"); return true; }
-    // optional 3rd token: `folder validate` -> leaf-diff warm-start against a seed motatool staged (capture only)
     bool validate = false;
+#if defined(OTA_FOLDER_PULL)
+    // optional 3rd token: `folder validate` -> leaf-diff warm-start against a seed the host staged (capture only)
     { const char* q = dst; while (*q && *q != ' ') q++; while (*q == ' ') q++;
       if (strncmp(q, "validate", 8) == 0) validate = true; }
+#endif
     uint8_t selmid[4]; uint32_t seltgt = sel->target_id; memcpy(selmid, sel->mid, 4);   // sel may move on reset
     OtaStore* store; const char* dname;
     if (strncmp(dst, "flash", 5) == 0) {
       if (bootguard_pending()) { strcpy(reply, TRIAL_ERR); return true; }
       store = &c.fetch_store; c.fetch_store.clear(); dname = "flash"; validate = false;   // seed lives in the folder
+#if defined(OTA_FOLDER_PULL)
     } else if (strncmp(dst, "folder", 6) == 0) {
-      if (!c.folder_dest) { strcpy(reply, "ERR no folder connected (run motatool serve --tcp/--serial)"); return true; }
+      if (!c.folder_dest) { strcpy(reply, "ERR no folder connected (`ota folder on`)"); return true; }
       c.folder_dest->set_mid(selmid); store = c.folder_dest; dname = validate ? "folder+validate" : "folder";
-    } else { strcpy(reply, "ERR destination must be `flash` or `folder`"); return true; }
+#endif
+    } else { strcpy(reply, "ERR the destination must be `flash`"); return true; }
     c.manager.reset_session();
     c.manager.set_fetch_store(store);                        // stage this pull to the chosen destination
     c.manager.pull(selmid, seltgt, validate, store == &c.fetch_store);   // flash = to install: base must match

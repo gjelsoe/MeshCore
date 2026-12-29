@@ -100,40 +100,11 @@ downloaded yet; this is just looking around. (`ota neighbors` / `ota updates` al
 
 ### 3. Download an update
 
-Pick one from the list by its **number**, and say **where** to put it:
+Pick one from the list by its **number**:
 
 ```
-ota pull 1 flash            # stage it in this node's flash, to install here
-ota pull 1 folder           # capture it onto a connected host folder as <id>.mota (don't install here)
-ota pull 1 folder validate  # same capture, warm-started from a seed build on the host (much faster; below)
+ota get 1 flash             # download it into this node's flash, to install here
 ```
-
-The destination is required — `ota pull 1` on its own just shows the choices. **`flash`** is always
-available (stage here, then `ota install`). **`folder`** appears only while a host folder link is
-attached (it shows the link, e.g. `folder: tcp 192.168.4.5`); it streams the firmware straight onto the
-host folder — nothing is staged on this node. That's how you grab an **exact copy of another device's
-firmware** off the mesh (to a `.mota` file) so you can later build a *delta* against firmware you don't
-otherwise have. (`ota get` is an alias.) The other device must offer its own firmware for this: run
-`ota config serve all` on it first (`ota config serve delta` afterwards).
-
-> **Host needed for `folder`:** the host must answer the capture requests (`OP_STAT`/`BEGIN`/`WRITE`/`SREAD`/`FIN`,
-> see [the protocol spec §10.2](ota_protocol.md)). The browser push page does not (it only serves), and the
-> standalone `motatool` still writes and reads format 2, which this firmware refuses. So there is currently no
-> ready-made host for `folder` / `validate` with this firmware; use `flash`.
-
-**`validate` (warm-start, advanced).** Capturing a full image over the radio is slow. If you have a
-*similar* build on the computer (e.g. a fresh recompile of the same firmware), give the host that file as
-its seed and add **`validate`**: the node fetches just the target's block fingerprints, keeps
-every block your seed already matches, and pulls over the radio only the handful that actually differ —
-turning a ~30-minute capture into seconds. The result is still a byte-exact, verified copy of the target.
-
-*Where the seed comes from:* it is the one seed file configured on the host — **not** a file you
-drop into the capture folder, which is only the destination and starts empty. When you run
-`... folder validate`, the node asks the host to begin the capture and the host stamps that seed's payload into the fresh `.part` in the same step — so it is always the file you named, with
-no guessing. **`validate` is the switch:** a plain `folder` pull ignores any seed and fetches from scratch;
-re-running a `validate` pull re-begins fresh (it never resumes a stale partial). Nothing about the seed is
-trusted — every kept block is checked against the target's own fingerprints, so a mismatched or missing seed
-just means those blocks are fetched over the radio (correct result, only slower).
 
 The node fetches in the background, **at low priority**, a piece at a time — possibly from several
 neighbours at once. Check progress with `ota status`. You can keep using your node normally meanwhile.
@@ -144,13 +115,33 @@ Meanwhile the node can fetch a newer one. An `ota get` or `ota update` for somet
 hour. On ESP32, `ota get` and `ota update` answer `new firmware still on trial` for about 10 minutes after an update: the
 download would overwrite the old firmware that the node may have to go back to. `ota boot ok` ends the trial at once.
 
-If a `folder` pull loses its link mid-transfer, `ota status` shows **paused** — the host keeps the
-partial and the pull resumes (filling only what's missing) the moment you reconnect the host; it never
-falls back to flash. To **stop** a download you no longer want:
+To **stop** a download you no longer want:
 
 ```
 ota cancel
 ```
+
+<details>
+<summary>Copy another node's firmware to a computer (special builds only)</summary>
+
+Normal builds leave this out. Build with `-D OTA_FOLDER_PULL=1` to get two more destinations, for when you need an
+**exact copy of another node's firmware** to build a small update against:
+
+```
+ota get 1 folder            # write it to a connected host folder as <id>.mota (nothing is stored on this node)
+ota get 1 folder validate   # the same, but only fetch what differs from a similar build on the host
+```
+
+- `folder` works while a host folder link is attached. The host must answer the capture requests
+  (`OP_STAT`/`BEGIN`/`WRITE`/`SREAD`/`FIN`, see [the protocol spec §10.2](ota_protocol.md)). The browser push page does
+  not (it only serves) and `motatool` only knows format 2, so there is currently **no ready-made host** for it.
+- The other node must offer its own firmware: `ota config serve all` on it first, `serve delta` afterwards.
+- `validate`: give the host a similar build as its seed. The node fetches the block fingerprints, keeps every block of
+  the seed that matches and fetches the rest. The other node must be built with `OTA_FOLDER_PULL` too. Nothing about the
+  seed is trusted, and a `validate` run always starts fresh.
+- If the link is lost, `ota status` shows **paused**; the host keeps what it has and the copy goes on when it is back.
+
+</details>
 
 ### 4. Install a downloaded update
 
@@ -393,7 +384,7 @@ that only contains what changed). You get them by:
 | See my firmware + any download | `ota status` (or just `ota`) |
 | Admin: ids/hashes + serving + policy | `ota stats` (admin-only remotely) |
 | Find updates nearby | `ota ls` |
-| Download update #1 | `ota get 1` |
+| Download update #1 | `ota get 1 flash` |
 | Cancel a download | `ota cancel` |
 | Install a finished download | `ota install` |
 | Install an older bootloader on purpose (nRF52) | `ota install force` |

@@ -43,7 +43,9 @@
 namespace mesh {
 namespace ota {
 
+#if defined(OTA_FOLDER_PULL)
 class FolderMotaStore;   // pull destination over the seeder link (full type only where instantiated/used)
+#endif
 
 #ifndef OTA_FETCH_BUF_SIZE
 #define OTA_FETCH_BUF_SIZE 16384
@@ -102,6 +104,7 @@ struct OtaContext {
   bool host_set() const { return host_mid[0] | host_mid[1] | host_mid[2] | host_mid[3]; }
   char     hw_id[33] = {0};                 // this device's hardware tag (from board.getOtaHwId(), set in begin)
 
+#if defined(OTA_FOLDER_PULL)
   // ---- Pull destinations (`ota pull <#> <dest>`): where a fetched .mota is staged. `flash` (fetch_store,
   //      always present) or `folder` — an external host folder over the seeder link, registered by the app
   //      while a motatool `serve` connection is attached (else no `folder` dest is offered). Captures the
@@ -114,6 +117,7 @@ struct OtaContext {
     folder_dest_info[sizeof(folder_dest_info) - 1] = 0;
   }
   void clear_folder_dest() { folder_dest = nullptr; folder_dest_info[0] = 0; }
+#endif
 
   // True if the staged .mota's hw_id is compatible with this device: equal tags, or either side empty
   // ("unknown" -> can't enforce -> permissive). Brick-safety gate for apply (esp. manual cross-target).

@@ -53,7 +53,9 @@ typedef bool (*ServeReadFn)(void* ctx, uint32_t off, uint8_t* buf, uint32_t len)
 #ifndef OTA_MANIFEST_MAX_RETRY
 #define OTA_MANIFEST_MAX_RETRY 20   // give up (FAILED) after this many GET_MANIFEST retries — frees the slot
 #endif
-// Leaf-diff warm-start (motatool folder-capture only): bulk-fetch the target's leaves[], diff a seed build
+// OTA_FOLDER_PULL (off by default): `ota get <#> folder [validate]`, capture another node's .mota onto a host
+// folder. Both ends need it for `validate`: a node without it does not answer OTA_GET_LEAVES.
+// Leaf-diff warm-start (`validate`): bulk-fetch the target's leaves[], diff a seed build
 // locally, pull DATA only for mismatches. OTA_LEAVES is bitmap-fragmented like OTA_MANIFEST so a want_mask
 // retry never re-bursts (anti-deadlock). The mask is a fixed uint16, so leaves are capped at MAXFRAG frags.
 #ifndef OTA_LEAVES_FRAG
@@ -349,7 +351,7 @@ public:
 
   // Begin fetching a chosen mid now (sets want + starts the manifest fetch / resume). Used by `ota pull`
   // once the user picks a catalogued mOTA (the source is reached via the flooded GET_MANIFEST).
-  // `validate` enables the motatool folder-capture warm-start: bulk-fetch the target leaves, diff a seed
+  // `validate` (OTA_FOLDER_PULL builds only) is the folder-capture warm-start: bulk-fetch the target leaves, diff a seed
   // build already staged in the destination, and pull DATA only for the differing blocks. Ignored unless a
   // seed is present (a plain fetch just re-transfers everything). Normal P2P pulls pass false.
   // install_intent: the image is fetched to be installed here (`ota pull <#> flash`), so a delta whose base is
@@ -547,7 +549,9 @@ public:
     clearReassembly();
     _loop_last_have = 0; _loop_last_mask = 0;
     _mf_total = 0; _mf_mask = 0; _mf_len = 0; _loop_last_mfmask = 0;
+#if defined(OTA_FOLDER_PULL)
     freeLeaves(); _validate = false; _lv_retries = 0; _loop_last_lvmask = 0;
+#endif
     _first_req_pending = false; _backoff = 0;
     clearXSlots();
     unserveFetched();
@@ -596,11 +600,13 @@ private:
   void handleGetManifest(const uint8_t* m, uint16_t n);
   void handleManifest(const uint8_t* m, uint16_t n);
   void handleNudge(const uint8_t* m, uint16_t n);        // a targeted fetch(+install) request for us?
+#if defined(OTA_FOLDER_PULL)
   void handleGetLeaves(const uint8_t* m, uint16_t n);    // serve: send the requested leaf fragments
   void handleLeaves(const uint8_t* m, uint16_t n);       // fetcher (validate): reassemble the target leaves
   bool beginLeafDiff();                                  // enter WANT_LEAVES if a seed diff is viable
   void diffStep();                                       // diff one batch of seed blocks per loop tick
   void freeLeaves();                                     // release the heap leaves buffer + diff state
+#endif
   void handleReq(const uint8_t* m, uint16_t n);
   void handleData(const uint8_t* m, uint16_t n);
   void handleReqProof(const uint8_t* m, uint16_t n);
@@ -790,7 +796,9 @@ private:
   void       cancelServe(const uint8_t* mid, uint32_t blk, AnsKind kind);
   bool       ownProofQueued(const uint8_t* mid, uint32_t idx) const;
   void       serveManifestNow(const uint8_t* mid, uint16_t want_mask);
+#if defined(OTA_FOLDER_PULL)
   void       serveLeavesNow(const uint8_t* mid, uint16_t want_mask);
+#endif
   void       runPendingServes();
   void       serveDataNow(const uint8_t* mid, uint32_t idx, uint16_t mask);
   void       serveProofNow(const uint8_t* mid, uint32_t idx);
@@ -911,6 +919,7 @@ private:
   uint16_t   _loop_last_mfmask = 0;            // manifest bitmap last loop tick (retry only on no-progress)
   uint32_t   _mf_len = 0;                      // assembled manifest length (set by the last fragment)
 
+#if defined(OTA_FOLDER_PULL)
   // leaf-diff warm-start (motatool folder-capture only; buffer is heap-allocated only while WANT_LEAVES)
   bool       _validate = false;                // this fetch should try the seed leaf-diff before transferring
   uint8_t*   _leaves_buf = nullptr;            // target leaves[] (bc*OTA_HASH_LEN), malloc'd on WANT_LEAVES, freed after diff
@@ -920,6 +929,7 @@ private:
   uint16_t   _loop_last_lvmask = 0;            // leaves bitmap last loop tick (retry only on no-progress)
   bool       _diffing = false;                 // leaves are in; diffing the seed a batch per tick
   uint32_t   _diff_idx = 0;                    // next block index to diff against the seed
+#endif
 
   // discovery: heard sources (beacon senders) + the catalog assembled from their OTA_HAVE replies
   struct Source { uint8_t seeder[4]; uint8_t digest[4]; uint8_t n_motas; uint32_t last_ms; bool have_catalog;

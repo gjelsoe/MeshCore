@@ -378,9 +378,10 @@ void OtaManager::handleNudge(const uint8_t* m, uint16_t n) {
   oneshot(nm.manifest_id, (nm.flags & NUDGE_FLAG_INSTALL) != 0, true);
 }
 
+#if defined(OTA_FOLDER_PULL)
 // Serve the target's merkle leaves[] in fragments (for a motatool folder-capture warm-start). Only the
 // fragments set in want_mask are emitted, so a want_mask retry re-sends just the holes — never a full burst
-// (same anti-deadlock rationale as OTA_MANIFEST). This is the only leaf-diff piece that runs on every node.
+// (same anti-deadlock rationale as OTA_MANIFEST). This is the serving side; the fetching side is further down.
 void OtaManager::handleGetLeaves(const uint8_t* m, uint16_t n) {
   GetLeavesMsg gl;
   if (!decode_get_leaves(m, n, gl)) return;
@@ -406,6 +407,7 @@ void OtaManager::serveLeavesNow(const uint8_t* mid, uint16_t want_mask) {
     emit(b, encode_leaves(b, sizeof(b), lm), false);
   }
 }
+#endif
 
 // Retry timeout for a request expecting `expect_pkts` reply packets: room for the request + replies at the
 // radio's real airtime (x2 for queueing / relay hops), doubled per consecutive stalled retry.
@@ -706,7 +708,9 @@ void OtaManager::runPendingServes() {
     switch (p.kind) {
       case ANS_PROOF:    serveProofNow(p.mid, p.blk); break;
       case ANS_MANIFEST: serveManifestNow(p.mid, p.mask); break;
+#if defined(OTA_FOLDER_PULL)
       case ANS_LEAVES:   serveLeavesNow(p.mid, p.mask); break;
+#endif
       default:           if (p.mask) serveDataNow(p.mid, p.blk, p.mask);
     }
   }
@@ -991,15 +995,20 @@ void OtaManager::armFirstReqHold() {
 
 // Begin (or resume) fetching a chosen mid: try a staged-partial resume first, else request the manifest.
 void OtaManager::startFetch(const uint8_t* mid, uint32_t target, bool validate) {
-  (void)target;
+  (void)target; (void)validate;
   if (!_fetch || fetchBusy() || store_locked()) return;
   if (_host_state == HOST_IMPORTING) return;     // the store is being filled by `ota host`
+#if defined(OTA_FOLDER_PULL)
   _validate = validate;                          // motatool folder-capture warm-start (seed leaf-diff)
+#endif
   _last_gain_ms = _now_ms;
   _probe_refused = false;
   // A validate pull is a FRESH seed capture, not a resume: the store already holds the seed's payload (not a
   // real partial), so never adopt it via resumeStaged — always re-begin and run the manifest→leaves→diff.
-  if (!validate && resumeStaged(mid)) return;    // (non-validate) resume a partial container left in flash
+#if defined(OTA_FOLDER_PULL)
+  if (!validate)
+#endif
+  if (resumeStaged(mid)) return;                 // resume a partial container left in the store
   memcpy(_fid, mid, 4);
   seedBlockRng();                                // per-node block-pick/jitter sequence (distinct per node)
   _fstate = WANT_MANIFEST;
@@ -1129,17 +1138,20 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
   clearReassembly(); clearXSlots();              // fresh transfer: drop any prior per-block state
   _loop_last_have = 0; _loop_last_mask = 0;
   if (_rng == 0) seedBlockRng();
+#if defined(OTA_FOLDER_PULL)
   // Warm-start (folder-capture): if requested and the image is small enough for the fixed leaves bitmap,
   // bulk-fetch the target leaves and diff the seed already staged in the store; else just transfer normally.
   if (_validate && beginLeafDiff()) {
     OTA_DBG("OTA: WANT_LEAVES bc=%u (seed leaf-diff)\n", (unsigned)bc);
     return;
   }
+#endif
   _fstate = FETCHING;
   armFirstReqHold();
   OTA_DBG("OTA: FETCHING bc=%u bs=%u total=%u\n", (unsigned)bc, (unsigned)bs, (unsigned)total);
 }
 
+#if defined(OTA_FOLDER_PULL)
 // --- leaf-diff warm-start (fetcher side; motatool folder-capture only) -----------------------------
 
 void OtaManager::freeLeaves() {
@@ -1216,6 +1228,7 @@ void OtaManager::diffStep() {
   }
   _fstate = FETCHING; armFirstReqHold(); _first_req_pending = false; requestMissing();
 }
+#endif
 
 bool OtaManager::resumeStaged(const uint8_t* want_mid, bool check_fit) {
   if (!_fetch || _fstate == FETCHING || _fstate == WANT_MANIFEST || store_locked()) return false;
@@ -1842,7 +1855,11 @@ void OtaManager::loop() {
   }
   // No airtime left for OTA (`ota config airtime`): a request now would be dropped unsent, so hold the stall
   // timer instead of spending retries (and the manifest/leaves give-up cap) on it.
-  if (_tx_paused && (_fstate == WANT_MANIFEST || (_fstate == WANT_LEAVES && !_diffing) || _fstate == FETCHING)) {
+  bool waiting = _fstate == WANT_MANIFEST || _fstate == FETCHING;
+#if defined(OTA_FOLDER_PULL)
+  waiting = waiting || (_fstate == WANT_LEAVES && !_diffing);
+#endif
+  if (_tx_paused && waiting) {
     _last_prog_ms = _now_ms;
     return;
   }
@@ -1852,6 +1869,7 @@ void OtaManager::loop() {
     _loop_last_mfmask = _mf_mask;
     return;
   }
+#if defined(OTA_FOLDER_PULL)
   if (_fstate == WANT_LEAVES) {
     if (_diffing) { diffStep(); return; }   // leaves in — diff the seed a batch at a time (non-blocking)
     // Re-request ONLY when a whole tick passed with no new fragment — otherwise re-bursting the holes every
@@ -1871,6 +1889,7 @@ void OtaManager::loop() {
     _loop_last_lvmask = _lv_mask;
     return;
   }
+#endif
   if (_fstate != FETCHING) return;
   proofHoldStep();
   heldRequestStep();
@@ -1895,9 +1914,11 @@ void OtaManager::on_message(const uint8_t* msg, uint16_t len) {
     case OTA_GET_MANIFEST: handleGetManifest(msg, len); break;
     case OTA_MANIFEST:     { ManifestMsg mm; if (decode_manifest(msg, len, mm)) cancelServe(mm.manifest_id, 0, ANS_MANIFEST); }
                            handleManifest(msg, len); break;
+#if defined(OTA_FOLDER_PULL)
     case OTA_GET_LEAVES:   handleGetLeaves(msg, len); break;
     case OTA_LEAVES:       { LeavesMsg lm; if (decode_leaves(msg, len, lm)) cancelServe(lm.manifest_id, 0, ANS_LEAVES); }
                            handleLeaves(msg, len); break;
+#endif
     case OTA_REQ:          noteOverheardReq(msg, len); handleReq(msg, len); break;
     case OTA_DATA:         handleData(msg, len); noteOverheardData(msg, len);
                            { DataMsg dm; if (decode_data(msg, len, dm)) noteHeardMota(dm.manifest_id); } break;

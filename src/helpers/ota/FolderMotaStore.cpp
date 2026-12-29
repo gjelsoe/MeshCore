@@ -1,3 +1,4 @@
+#if defined(OTA_FOLDER_PULL)
 #include "FolderMotaStore.h"
 #include "MotaSeederProto.h"
 #include "OtaByteIO.h"
@@ -111,3 +112,4 @@ bool FolderMotaStore::reopen() {
 
 } // namespace ota
 } // namespace mesh
+#endif // OTA_FOLDER_PULL
