@@ -14,7 +14,7 @@ install it. (For the technical wire format, see [the OTA protocol spec](ota_prot
 
 > **Is my node supported?** OTA works on **ESP32** boards (e.g. Heltec V3 and V4) and on **nRF52** boards with the
 > OTAFIX bootloader for this firmware (e.g. RAK4631, Heltec T096 and T114). Other platforms can't self-update yet.
-> An nRF52 **companion** has no OTA: update it over USB.
+> A **companion** has no OTA over LoRa: update it over USB.
 
 ---
 

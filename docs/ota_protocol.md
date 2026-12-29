@@ -866,7 +866,7 @@ comes up on the normal radio settings.
   its own env name (`MOTA_ENV_NAME`, defined by `tools/mota/pio_endf.py`), so `ota status` names this node's
   target and `ota ls` shows a neighbour's as `[hw <id>]` (or `yours`). On the host,
   `tools/mota/gen_targets.py <id>` names an id (every `ENABLE_OTA` env, resolved from `pio project config`).
-  nRF52 companion envs are built without OTA (`tools/mota/pio_companion_no_ota.py`): they are updated over USB.
+  Companion envs (nRF52 and ESP32) are built without OTA (`tools/mota/pio_companion_no_ota.py`): they are updated over USB.
   (A table of every env in the firmware cost ~16 KB of flash and was dropped.)
 - **`fw_version`:** packed comparable uint32 (`MAJOR<<24 | MINOR<<16 | PATCH<<8 | pre`); also self-described
   in EndF. `ota ls` decodes it for display and flags each update `[yours]` / `[other hw]` / `[?]` by

@@ -149,6 +149,8 @@ The maintainer's choices from the feature inventory; tag `lota-backup-2026-12-29
 - nRF52 has no `serve all` (`OTA_SELF_IMAGE` 0): `ota_serve_self()` only checks the EndF there, no leaves in RAM.
 - With `OTA_FOLDER_PULL` the folder destination comes with `ota folder on` (it came with port 5001). No host answers the
   capture requests today.
+- ESP32 companions have no OTA any more: port 5002 was their only `ota` command line. Same `pre:` script as nRF52, now also
+  in `[esp32_base]`. Own commit: revert it to get OTA back there (it then needs a new command line).
 
 ## A source that offers nothing any more 2026-12-29 (host-tested only)
 
@@ -162,7 +164,7 @@ The maintainer's choices from the feature inventory; tag `lota-backup-2026-12-29
 - nRF52 companion builds have no OTA (updated over USB). `tools/mota/pio_companion_no_ota.py`, a `pre:` script in
   `[rak4631_hw]` and `[rak4631]`, takes the defines, `helpers/ota` and the EndF trailer out of every env that builds
   `examples/companion_radio`. `pio project config` still lists `ENABLE_OTA` for them; `gen_targets.py` skips them.
-  ESP32 companions keep OTA. The low staging layout stays: room server, kiss modem, terminal chat and nodes with an
+  ESP32 companions followed on 2026-12-29. The low staging layout stays: room server, kiss modem, terminal chat and nodes with an
   older bootloader or firmware use it.
 - The push page builds in-place deltas with a 640 KB workspace (`NRF52_INPLACE_MEMORY` / `MOTA_NRF52_INPLACE_MEMORY`,
   0xA0000; was 0x98000). Near the workspace size the old code is overwritten before it is read, and the delta grows: a real
