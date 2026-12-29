@@ -138,17 +138,18 @@ Not yet verified on hardware: more than two fetchers, and several holders of the
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
 
-## nRF52 builds use -Os 2026-12-29
+## nRF52 repeaters use -Os 2026-12-29
 
-- `[nrf52_base]` has `build_unflags = -Ofast` (the platform's builder adds it) and `-Os` in `build_flags`, for every nRF52
-  env, companions included. An env with its own `build_unflags` replaces the inherited one and must repeat
-  `${nrf52_base.build_unflags}` (`RAK_4631_companion_radio_ethernet` does).
+- `arch/nrf52/pio_repeater_os.py`, a `pre:` script in `[nrf52_base]`, swaps the platform's `-Ofast` for `-Os` in every env
+  that builds `examples/simple_repeater` (bridges included). The other roles stay on `-Ofast` for now (maintainer's choice).
+  `pio project config` does not show it; the build prints a line. An env with its own `extra_scripts` must include
+  `${nrf52_base.extra_scripts}`.
 - Real builds by the maintainer, T096 repeater, GCC 14.2: 581,232 -> 429,324 B. `-Oz` gives the same code. GCC 15.2 gains
   nothing at `-Os` (429,328 B) and is 7.7 KB larger at `-Ofast`.
 - `-Ofast` also turned on `-ffast-math`, where the compiler may assume there are no NaNs. `-Os` has normal float rules.
-- A delta from an `-Ofast` build to an `-Os` build is ~196 KB, over the 155,648 B of room: USB/Bluetooth once per node.
+- A delta from an `-Ofast` build to an `-Os` build is ~196 KB, over the 155,648 B of room: USB/Bluetooth once per repeater.
 - The env names are unchanged, so the OTA target ids are too. The test env `Heltec_t096_repeater_Os` is another target.
-- The T096 test build boots; radio, display and an OTA install at `-Os`, and the other boards, are not tested yet.
+- The T096 test build boots; radio, display and an OTA install at `-Os`, and the other boards' repeaters, are not tested yet.
 
 ## Clean-up 2026-12-29 (host-tested only)
 
