@@ -728,7 +728,7 @@ void OtaManager::handleAdv(const uint8_t* m, uint16_t n) {
   bool have_sid = (_seeder_id[0] | _seeder_id[1] | _seeder_id[2] | _seeder_id[3]) != 0;
   if (have_sid && memcmp(a.seeder_id, _seeder_id, 4) == 0) return;   // our own beacon, re-flooded
   noteBeacon(a.seeder_id, a.set_digest);                             // (also from a node that offers nothing)
-  if (a.n_motas == 0) return;                                        // source offers nothing
+  if (a.n_motas == 0) { sourceIsEmpty(a.seeder_id, a.set_digest); return; }
 
   int slot = -1, lru = 0;                                            // find/insert the source (LRU evict)
   for (int i = 0; i < _n_src; i++) {
@@ -745,6 +745,15 @@ void OtaManager::handleAdv(const uint8_t* m, uint16_t n) {
 
   // interested = auto-fetch enabled, or a manual pull/want is pending. (Browsing queries via queryAll().)
   if (fetchWanted() && !s.have_catalog) scheduleQuery(a.seeder_id, a.set_digest);  // jittered + suppressible
+}
+
+// A source that stopped offering (`ota config serve delta`, folder detached, ...) says so with an empty beacon and does
+// not answer queries, so retryDiscovery() leaves it alone. queryAll() (an operator's command, a parked transfer) still
+// asks it: it may have come back with a beacon we missed. A beacon with an offer makes it a normal source again.
+void OtaManager::sourceIsEmpty(const uint8_t* seeder, const uint8_t* digest) {
+  if (_pq_active && memcmp(_pq_seeder, seeder, 4) == 0) _pq_active = false;
+  for (uint8_t i = 0; i < _n_src; i++)
+    if (memcmp(_sources[i].seeder, seeder, 4) == 0) { _sources[i].n_motas = 0; memcpy(_sources[i].digest, digest, 4); }
 }
 
 void OtaManager::noteBeacon(const uint8_t* seeder, const uint8_t* digest) {
@@ -783,7 +792,7 @@ void OtaManager::retryDiscovery() {
   if (!fetchWanted() || _pq_active || fetchBusy()) return;
   for (uint8_t i = 0; i < _n_src; i++) {
     Source& s = _sources[i];
-    if (s.have_catalog || s.query_ms == 0 || s.qtries >= OTA_DISCOVERY_RETRIES) continue;
+    if (s.n_motas == 0 || s.have_catalog || s.query_ms == 0 || s.qtries >= OTA_DISCOVERY_RETRIES) continue;
     uint32_t wait = 30000u << (s.qtries > 4 ? 4 : s.qtries - 1);
     if ((uint32_t)(_now_ms - s.query_ms) < wait) continue;
     scheduleQuery(s.seeder, s.digest);   // jittered + overhear-suppressed, like the first query

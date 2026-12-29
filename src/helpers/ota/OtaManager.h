@@ -584,7 +584,9 @@ public:
   };
   uint8_t catalogCount() const { return _n_cat; }
   const CatRow* catalogRow(uint8_t i) const { return i < _n_cat ? &_catalog[i] : nullptr; }
-  uint8_t sourceCount() const { return _n_src; }   // distinct OTA sources (beacon senders) heard
+  uint8_t sourceCount() const {                    // distinct OTA sources (beacon senders) heard that offer something
+    uint8_t n = 0; for (uint8_t i = 0; i < _n_src; i++) if (_sources[i].n_motas) n++; return n;
+  }
 
 private:
   void emit(const uint8_t* b, uint16_t n, bool flood) { if (_send && n) _send(_ctx, b, n, flood); }
@@ -922,6 +924,7 @@ private:
   // discovery: heard sources (beacon senders) + the catalog assembled from their OTA_HAVE replies
   struct Source { uint8_t seeder[4]; uint8_t digest[4]; uint8_t n_motas; uint32_t last_ms; bool have_catalog;
                   uint32_t query_ms; uint8_t qtries; };   // discovery retry: last query time + attempts
+  void       sourceIsEmpty(const uint8_t* seeder, const uint8_t* digest);   // it beacons that it offers nothing
   void       retryDiscovery();                 // re-query a known source whose catalog never arrived
   void noteBeacon(const uint8_t* seeder, const uint8_t* digest);   // answer a node that just booted with our beacon
   struct Beacon { uint8_t id[4]; uint32_t at; bool used; };

@@ -137,6 +137,13 @@ Not yet verified on hardware: more than two fetchers, and several holders of the
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
 
+## A source that offers nothing any more 2026-12-29 (host-tested only)
+
+- Seen in a tester's log: `OTA_QUERY` repeated without an answer. A beacon with `n_motas` 0 was ignored, so a node went on
+  asking for the old offer (up to 6 queries in ~16 min). `sourceIsEmpty()` drops the pending query and
+  `retryDiscovery()` skips the source. It stays in the list on purpose: `queryAll()` (operator commands, a parked
+  transfer) still asks it, its next beacon with an offer may get lost. `ota ls` keeps listing its old motas (with their age).
+
 ## nRF52: no OTA in companions, 640 KB workspace 2026-12-28 (host-tested only)
 
 - nRF52 companion builds have no OTA (updated over USB). `tools/mota/pio_companion_no_ota.py`, a `pre:` script in

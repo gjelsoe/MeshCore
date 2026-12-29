@@ -3093,6 +3093,39 @@ TEST(OtaAutofetch, AManifestThatNeverArrivedIsTriedAgainLater) {
   EXPECT_LT(asked, 40);
 }
 
+// A source that beacons an empty offer (seen in the field after `serve delta`) is not asked for its old offer any more.
+TEST(OtaAutofetch, ASourceThatOffersNothingAnyMoreIsNotAsked) {
+  for (int before_query = 0; before_query < 2; before_query++) {
+    g_q.clear();
+    OtaManager c, s; OtaStoreRam<4096> st; SendTo ts{&s}, tc{&c}; uint8_t ic[4] = {1, 2, 3, 4}, is[4] = {9, 2, 3, 4};
+    s.begin(0, sim_send, &tc); s.set_seeder_id(is); ASSERT_TRUE(s.serve(SIM_MOTA, SIM_MOTA_LEN));
+    c.begin(SIM_TARGET_ID, sim_send, &ts); c.set_seeder_id(ic); c.set_fetch_store(&st);
+    c.set_autofetch(OtaManager::AUTOFETCH_ANY);
+    int asked = 0; bool lose = true; uint32_t t = 100000;
+    auto run = [&](uint32_t ms) {
+      for (uint32_t e = t + ms; t < e; t += 1000) {
+        c.set_clock(t); s.set_clock(t); c.loop(); s.loop();
+        while (!g_q.empty()) { SimMsg m = std::move(g_q.front()); g_q.erase(g_q.begin());
+          if (m.bytes[0] == OTA_QUERY) { asked++; if (lose) continue; }
+          m.dest->on_message(m.bytes.data(), (uint16_t)m.bytes.size()); }
+      }
+    };
+    auto beacon = [&](uint8_t n) {
+      AdvMsg a{{9, 2, 3, 4}, n, {0, 0, 0, 0}}; uint8_t b[16]; c.set_clock(t); c.on_message(b, encode_adv(b, sizeof b, a)); };
+    c.set_clock(t); s.set_clock(t); s.announce();
+    if (before_query) { SimMsg m = std::move(g_q.front()); g_q.clear(); c.on_message(m.bytes.data(), (uint16_t)m.bytes.size()); }
+    else { run(10000); EXPECT_EQ(asked, 1); }                       // asked once, no answer
+    ASSERT_EQ(c.sourceCount(), 1);
+    beacon(0); asked = 0; run(2 * 3600000u);
+    EXPECT_EQ(asked, 0) << "before_query=" << before_query;
+    EXPECT_EQ(c.sourceCount(), 0);
+    c.queryAll(); EXPECT_EQ(g_q.size(), 1u) << "`ota ls` still asks it"; g_q.clear();
+    lose = false; s.announce(); run(120000);                        // it offers the same mota again
+    EXPECT_EQ(c.fetchState(), OtaManager::COMPLETE);
+    EXPECT_EQ(c.sourceCount(), 1);
+  }
+}
+
 // Blocks that arrive with a peer's request count as shared (`ota status`: shared:n).
 TEST(OtaTrain, BlocksHeardFromAPeersRequestAreCountedAsShared) {
   TrainRig r;
@@ -3222,10 +3255,14 @@ TEST(OtaReview2, AFittingUpdateBehindUnfitOnesIsFound) {
 }
 
 TEST(OtaReview2, ATransferWithoutASourceIsParkedAndGoesOnLater) {
-  for (int back = 0; back < 3; back++) {
+  for (int back = 0; back < 4; back++) {
     Pair r; auto a = mota_of(12, 5), newer = mota_of(3, 6, 0x01130000u);
     r.offer(a); while (r.node.m.blocksHave() < 4 && r.t < 900000) r.run(100);
     const uint32_t have = r.node.m.blocksHave(); ASSERT_GE(have, 4u); ASSERT_LT(have, 12u);
+    if (back == 3) {                                                // it says goodbye: an empty beacon
+      AdvMsg e{{9, 2, 3, 4}, 0, {0, 0, 0, 0}}; uint8_t b[16];
+      r.node.m.on_message(b, encode_adv(b, sizeof b, e)); ASSERT_EQ(r.node.m.sourceCount(), 0);
+    }
     r.src.on = false; r.run(1500000, 500);
     EXPECT_EQ(r.node.state(), OtaManager::FETCHING) << "not after 25 minutes";
     r.run(6000000, 500);
@@ -3234,7 +3271,7 @@ TEST(OtaReview2, ATransferWithoutASourceIsParkedAndGoesOnLater) {
     EXPECT_EQ(r.node.tx[OTA_REQ], 0); EXPECT_LE(r.node.tx[OTA_QUERY], 20);
     r.src.on = true;
     if (back == 0) { r.src.m.announce(); r.run(200000); EXPECT_TRUE(holds(r.node, a)); EXPECT_LE(r.node.tx[OTA_REQ], 9); }
-    if (back == 1) { r.run(2 * 86400000u, 1000); EXPECT_TRUE(holds(r.node, a)) << "without a beacon"; }
+    if (back == 1 || back == 3) { r.run(2 * 86400000u, 1000); EXPECT_TRUE(holds(r.node, a)) << "without a beacon"; }
     if (back == 2) { r.offer(newer); r.run(200000); EXPECT_TRUE(holds(r.node, newer)); }
   }
 }

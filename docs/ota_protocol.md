@@ -411,6 +411,10 @@ attached/detached), so peers learn about newly-available firmware without waitin
 
 The same burst follows when a node starts to offer its previous delta (§8.9).
 
+A beacon with `n_motas` 0 says that the node offers nothing (any more). A node that offers nothing does not answer
+queries, so the others drop a pending query to it and stop their automatic retries until it beacons an offer again. Only
+an operator's command (`ota ls`, ...) and a parked transfer still ask it, in case that later beacon was lost.
+
 A node that boots later would otherwise not hear of an update until the holders' next beacon. So a holder that hears
 two beacons of one node 10 to 45 s apart (the boot burst; a periodic beacon is never that close) answers with its own
 beacon after a random 0.5 to 8.5 s, at most once a minute. It does not answer a node that offers the same set, and
