@@ -65,6 +65,7 @@ struct OtaContext {
 #endif
   SignerAllowlist allow;
   bool     serving = false;      // ota_serve_self() succeeded
+#if OTA_SELF_IMAGE
   // flash-backed self-serve: cached merkle leaves (heap, freed on re-serve) + assembled manifest of our
   // own running firmware. The payload is read from flash per block; only the metadata is held in RAM.
   // serve_self_proof is the proof-gen working buffer (>= block_count*4) — sized to OUR image's block
@@ -73,6 +74,7 @@ struct OtaContext {
   uint8_t* serve_self_proof  = nullptr;
   uint8_t  serve_self_manifest[MOTA_MFL];   // fixed-layout full+unsigned manifest-minus-leaves (MOTA_MFL = 233 B)
   bool     self_ready = false;              // serve_self_manifest describes the running fw (also with `serve delta`)
+#endif
   ApplyState apply_st;           // pending apply (P6)
 
   // OTA policy (persisted via NodePrefs; autofetch lives in the manager). Conservative defaults: a fresh
@@ -257,7 +259,7 @@ struct OtaContext {
   }
 
   // Before any prefs are loaded (first boot, or a role without them): offer deltas only. A node's full image is
-  // unsigned and ~1 MB, and nRF52 cannot install one (`ota config serve all` turns it on).
+  // unsigned and ~1 MB (`ota config serve all` turns it on; not on nRF52, see OTA_SELF_IMAGE).
   OtaContext() { manager.set_serve_full(false); }
 
   void begin(uint32_t target_id, OtaSend send, void* ctx, const char* hw = nullptr) {

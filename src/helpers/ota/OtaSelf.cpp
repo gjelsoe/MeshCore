@@ -12,7 +12,9 @@
 #endif
 
 #if defined(ESP32_PLATFORM) || defined(NRF52_PLATFORM)
-  #include "OtaContext.h"     // serve our own fw from flash (cache leaves, read payload on demand)
+  #include "OtaContext.h"
+#endif
+#if defined(ESP32_PLATFORM)   // serve our own fw from flash (cache leaves, read payload on demand)
   #include "MerkleTree.h"
   #include <SHA256.h>
   #include <stdlib.h>
@@ -101,24 +103,10 @@ bool ota_self_firmware(SelfFwInfo& out) {
 #endif
 
 #if defined(ESP32_PLATFORM)
-bool ota_self_read(uint32_t off, uint8_t* buf, uint32_t len) {
+// Read `len` bytes of the running firmware image at offset `off`.
+static bool self_read_cb(void*, uint32_t off, uint8_t* buf, uint32_t len) {
   const esp_partition_t* p = esp_ota_get_running_partition();
   return p && esp_partition_read(p, off, buf, len) == ESP_OK;
-}
-#elif defined(NRF52_PLATFORM)
-bool ota_self_read(uint32_t off, uint8_t* buf, uint32_t len) {
-  const uint32_t base = mota_nrf52_app_base();
-  if (!base || (uint64_t)base + off + len > MOTA_NRF52_FS_START) return false;
-  memcpy(buf, (const uint8_t*)(uintptr_t)(base + off), len);
-  return true;
-}
-#else
-bool ota_self_read(uint32_t, uint8_t*, uint32_t) { return false; }
-#endif
-
-#if defined(ESP32_PLATFORM) || defined(NRF52_PLATFORM)
-static bool self_read_cb(void* ctx, uint32_t off, uint8_t* buf, uint32_t len) {
-  (void)ctx; return ota_self_read(off, buf, len);
 }
 // Build (once) the full-image manifest + merkle leaves for the running firmware, cache them in `c`, and
 // hand the manager a flash-read callback for the payload. The image is read ONCE here to compute the
@@ -169,7 +157,7 @@ bool ota_serve_self(OtaContext& c, uint32_t fw_version) {
   SHA256 sha; uint8_t blk[BS];
   for (uint32_t i = 0, off = 0; i < bc; i++, off += BS) {
     uint32_t blen = (off + BS <= image_size) ? BS : (image_size - off);
-    if (!ota_self_read(off, blk, blen)) {
+    if (!self_read_cb(nullptr, off, blk, blen)) {
       free(c.serve_self_leaves); free(c.serve_self_proof);
       c.serve_self_leaves = c.serve_self_proof = nullptr;
       return false;
@@ -203,6 +191,13 @@ bool ota_serve_self(OtaContext& c, uint32_t fw_version) {
   c.self_ready = true;
   return c.manager.serve_self(m, MOTA_MFL, c.serve_self_leaves, bc,
                               c.serve_self_proof, (size_t)bc * OTA_HASH_LEN, self_read_cb, nullptr);
+}
+#elif defined(NRF52_PLATFORM)
+// nRF52 never offers its own full image (OTA_SELF_IMAGE): the deltas it serves come from the store and the sources.
+bool ota_serve_self(OtaContext& c, uint32_t fw_version) {
+  (void)c; (void)fw_version;
+  SelfFwInfo fi;
+  return ota_self_firmware(fi) && fi.valid;
 }
 #endif
 

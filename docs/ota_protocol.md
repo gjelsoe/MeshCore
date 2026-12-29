@@ -717,7 +717,8 @@ running firmware is not advertised/served and a completed full download is not r
 offered (the previous delta above, re-seeded delta downloads, `ota host`), and so is anything the operator
 attaches (`ota folder`). Note: `ota pull <#> folder` (capture a remote node's exact firmware) needs that node
 to serve its own image: set `ota config serve all` on it first. Prefs saved by firmware that had `all` as its
-default keep `all` until changed. On ESP32 only sequential deltas (codec 1 / 3).
+default keep `all` until changed. An nRF52 node has no `serve all`: no nRF52 node can install a full image. A saved
+`all` is read as `delta` there. On ESP32 only sequential deltas (codec 1 / 3).
 
 ### 8.10 Region scope (`ota config region`)
 
@@ -996,7 +997,7 @@ ota self | id                      print this firmware's EndF (body/image size, 
 ota prev [off]                     the delta this node was updated with: show / stop offering it until reboot (§8.9)
 ota folder | fold [on|off]         attach/detach an external .mota folder (host daemon) ; bare = list
 ota config | cfg | set [autofetch|autoinstall|checkpoint|push|hops|advert|serve|airtime|region] ...   show/set persisted policy
-                                   (serve all|delta: offer own full image + full re-seeds, or deltas only)
+                                   (serve all|delta: offer own full image + full re-seeds, or deltas only; all: ESP32 only)
                                    (region <name>|*: flood scope of the OTA packets this node sends, §8.10)
                                    (airtime <1..100>|off: OTA share of this node's duty budget, §8.11)
                                    (fastlane <MHz> <kHz> <sf> <cr>|off: side channel for operator transfers, §8.12)

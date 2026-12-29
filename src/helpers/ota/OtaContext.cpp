@@ -79,7 +79,11 @@ bool OtaContext::ota_fit_check(void* ctx, const uint8_t* mf, uint16_t mfl) {
   SelfFwInfo fi;
   if (!ota_self_firmware(fi)) fi = SelfFwInfo();
   // our own image's manifest id: from the self-serve manifest (also kept with `serve delta`), else the self entry
+#if OTA_SELF_IMAGE
   const uint8_t* self_root = c->self_ready ? c->serve_self_manifest + MOTA_OFF_ROOT : nullptr;
+#else
+  const uint8_t* self_root = nullptr;     // only tells our own FULL image apart, and nRF52 takes no full images
+#endif
   for (uint8_t i = 0; !self_root && i < c->manager.servedCount(); i++) {
     const OtaManager::ServeEntry* e = c->manager.servedEntry(i);
     if (e && e->is_self) self_root = e->mid;

@@ -136,6 +136,7 @@ ota get 1 folder validate   # the same, but only fetch what differs from a simil
   (`OP_STAT`/`BEGIN`/`WRITE`/`SREAD`/`FIN`, see [the protocol spec §10.2](ota_protocol.md)). The browser push page does
   not (it only serves) and `motatool` only knows format 2, so there is currently **no ready-made host** for it.
 - The other node must offer its own firmware: `ota config serve all` on it first, `serve delta` afterwards.
+  An nRF52 node cannot do that.
 - `validate`: give the host a similar build as its seed. The node fetches the block fingerprints, keeps every block of
   the seed that matches and fetches the rest. The other node must be built with `OTA_FOLDER_PULL` too. Nothing about the
   seed is trusted, and a `validate` run always starts fresh.
@@ -216,7 +217,7 @@ ota config push trusted         # let an operator push ONE update to this node b
 ota config push off             # ignore such requests (default)
 
 ota config serve delta          # only offer small updates (deltas), never this node's full firmware (default)
-ota config serve all            # also offer this node's own full firmware (about 1 MB on ESP32)
+ota config serve all            # ESP32 only: also offer this node's own full firmware (about 1 MB)
 
 ota config airtime 10           # OTA may use 10 % of this node's airtime budget (`set af`) (default)
 ota config airtime off          # no OTA limit, e.g. during a planned update on its own frequency
@@ -393,7 +394,7 @@ that only contains what changed). You get them by:
 | Turn on auto-download | `ota config autofetch any` |
 | (auto-download never takes a full image of the version the node already runs — use `ota get` for that) | |
 | Turn on auto-install (trusted only) | `ota config autoinstall trusted` |
-| Also offer this node's own full firmware, e.g. so someone can copy it | `ota config serve all` (default: `delta`) |
+| Also offer this node's own full firmware, e.g. so someone can copy it | `ota config serve all` (ESP32 only; default: `delta`) |
 | Limit how much airtime OTA may use (share of the node's duty cycle, `set af`) | `ota config airtime 10` (default; `off` = no OTA limit) |
 | Move a transfer you start to a faster side channel (both nodes) | `ota config fastlane 869.475 125 7 5` (EU) |
 | Send OTA in a region, so repeaters that only pass scoped floods relay it | `ota config region <name>` (`*` = unscoped) — set it on every node that sends or fetches |

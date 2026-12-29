@@ -245,7 +245,8 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     char midhx[9], bodyhx[9], verbuf[20], dighx[9];
     if (self)            mesh::Utils::toHex(midhx, self->mid, 4);        else strcpy(midhx, "?");
     if (sok && fi.valid) mesh::Utils::toHex(bodyhx, fi.body_hash, 4);    else strcpy(bodyhx, "?");
-    if (self)            ver_str(verbuf, sizeof verbuf, self->fw_version); else strcpy(verbuf, "v?");
+    if (self)            ver_str(verbuf, sizeof verbuf, self->fw_version); else if (sok && fi.valid) ver_str(verbuf, sizeof verbuf, fi.fw_version);
+    else strcpy(verbuf, "v?");
     uint8_t dig[4]; c.manager.servedDigest(dig); mesh::Utils::toHex(dighx, dig, 4);
     OtaManager::FetchState fs = c.manager.fetchState();
     char fbuf[72];
@@ -667,6 +668,9 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
       const char* v = p + 6;
       int on = strncmp(v, "all", 3) == 0 ? 1 : strncmp(v, "delta", 5) == 0 ? 0 : -1;
       if (on < 0) { strcpy(reply, "ERR usage: ota config serve <all|delta>"); return true; }
+#if !OTA_SELF_IMAGE
+      if (on == 1) { strcpy(reply, "ERR nRF52 nodes only offer deltas (no nRF52 node can install a full image)"); return true; }
+#endif
       c.manager.set_serve_full(on == 1); c.config_dirty = true; c.manager.announce();
       strcpy(reply, on ? "OK serve=all (saved): own firmware (full image) and deltas are offered"
                        : "OK serve=delta (saved): only deltas are offered (not this node's full image)");

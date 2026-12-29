@@ -71,6 +71,9 @@ void CommonCLI::syncOtaConfigFromPrefs() {
   if (_prefs->ota_max_hops > 8) _prefs->ota_max_hops = 3;   // 0=direct only; cap absurd reach
   _prefs->ota_push = constrain(_prefs->ota_push, 0, 1);
   _prefs->ota_serve = constrain(_prefs->ota_serve, 0, 1);
+#if !OTA_SELF_IMAGE
+  _prefs->ota_serve = 1;               // nRF52 has no `serve all` any more: older firmware may have saved it
+#endif
   if (_prefs->ota_airtime > 100) _prefs->ota_airtime = 10;
   if (_prefs->ota_fl_air == 0 || _prefs->ota_fl_air > 100) _prefs->ota_fl_air = 100;
   if (_prefs->ota_signer_count > 4) _prefs->ota_signer_count = 0;     // corrupt count -> drop keys

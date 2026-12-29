@@ -80,7 +80,8 @@ editor, `SensorManager::powersaving_enabled`, FUNDING.yml (IoTThinks).
 - **`ota config serve delta`**: hide the node's own full image (not even its manifest) and don't re-seed full
   downloads; deltas, hosted motas and an attached folder are still offered. Default
   since 2026-12-23, set in `NodePrefs` **and** the `OtaContext` constructor (a node without a prefs file never syncs
-  prefs). Saved prefs always contain `serve`, so nodes that saved any setting before keep `all`.
+  prefs). Saved prefs always contain `serve`, so nodes that saved any setting before keep `all`
+  (nRF52: read as `delta`, it has no `serve all`).
   On nRF52 the container survives in the staging area until something new is staged. `ota prev off` stops serving it
   until reboot.
 - **Swarm on the main channel**: fetchers keep blocks others asked for (`shared:n` in `ota status`), and hold their
@@ -281,7 +282,7 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
 - A host cannot install the mota it hosts (`ota install` refuses; `ota host drop` clears it).
 - `host_mid` stays in prefs after hosting ends on its own (harmless: adopt re-verifies; cleared by
   `ota drop` / `ota host drop`).
-- `serve delta` still computes and keeps the self-serve leaves/proof buffers (~2 x 8 B per KB of image).
+- ESP32: `serve delta` still computes and keeps the self-serve leaves/proof buffers (~2 x 8 B per KB of image).
 - `finishTransfer()` skips the merkle-root check above 512 blocks (payload_hash still checked; per-block
   proofs were checked during the download).
 
