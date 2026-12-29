@@ -165,6 +165,10 @@ automatically.)
 > `ota self` shows the limit as `max delta` (firmware from before this change shows a larger number, for packages
 > made with the old 608 KB work area; the new packages use 640 KB). A bigger delta is refused with "update too large to install here". Then
 > update in two steps via a version in between, or once over USB/Bluetooth.
+>
+> **nRF52: the change to smaller firmware needs USB or Bluetooth once.** nRF52 firmware is now compiled for size (`-Os`) and
+> is about 26 % smaller. Almost all of the code differs from the older, larger builds, so a delta between the two is too big
+> (about 196 KB on a T096 repeater). Flash each node once over USB/Bluetooth; after that, OTA updates work as before.
 
 After it reboots, run `ota status` to confirm the new version.
 
