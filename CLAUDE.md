@@ -146,6 +146,7 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   `${nrf52_base.extra_scripts}`.
 - Real builds by the maintainer, T096 repeater, GCC 14.2: 581,232 -> 429,324 B. `-Oz` gives the same code. GCC 15.2 gains
   nothing at `-Os` (429,328 B) and is 7.7 KB larger at `-Ofast`.
+  So the toolchain is pinned to exactly 14.2 (`1.140201.0`, no `^`).
 - `-Ofast` also turned on `-ffast-math`, where the compiler may assume there are no NaNs. `-Os` has normal float rules.
 - A delta from an `-Ofast` build to an `-Os` build is ~196 KB, over the 155,648 B of room: USB/Bluetooth once per repeater.
 - The env names are unchanged, so the OTA target ids are too.
