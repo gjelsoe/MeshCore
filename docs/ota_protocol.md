@@ -1000,7 +1000,6 @@ ota config | cfg | set [autofetch|autoinstall|checkpoint|push|hops|advert|serve|
                                    (fastlane <MHz> <kHz> <sf> <cr>|off: side channel for operator transfers, §8.12)
                                    (fastlane airtime <1..100>: share of the duty budget on the lane, default 100)
 ota key | keys [add|rm <hex>]      trusted signer allowlist ; bare = list
-ota dev ...                        bring-up helpers (stage/recv/serve/verify)
 ```
 
 ---

@@ -2,7 +2,6 @@
 
 #include <stdio.h>          // snprintf (hw_id mismatch message)
 #include <string.h>         // strncmp/strncpy (hw_id)
-#include <stdlib.h>         // malloc (on-demand dev upload buffer)
 #include "OtaManager.h"
 #include "OtaStore.h"
 #include "SignerAllowlist.h"
@@ -34,7 +33,7 @@
 #endif
 
 // Per-device OTA singleton shared by the CLI (OtaCli) and the mesh adapter (the example's MyMesh).
-// Holds the session engine, a staging store (fetch), a RAM serve buffer, and the signer allowlist.
+// Holds the session engine, a staging store (fetch), and the signer allowlist.
 // nRF52 stages into FLASH (OtaStoreFlashNrf52): a delta can be 100 KB+, too big to hold in RAM, and the
 // COMPLETE container must persist so the bootloader can apply it after reboot. A flash page-erase halts
 // the CPU (~85 ms) and starves the LoRa RX, so the store COALESCES writes to the 4 KB page (the erase
@@ -46,9 +45,6 @@ namespace ota {
 
 class FolderMotaStore;   // pull destination over the seeder link (full type only where instantiated/used)
 
-#ifndef OTA_SERVE_BUF_SIZE
-#define OTA_SERVE_BUF_SIZE 16384
-#endif
 #ifndef OTA_FETCH_BUF_SIZE
 #define OTA_FETCH_BUF_SIZE 16384
 #endif
@@ -63,15 +59,7 @@ struct OtaContext {
   OtaStoreRam<OTA_FETCH_BUF_SIZE> fetch_store;
 #endif
   SignerAllowlist allow;
-  // `ota dev stage/recv/serve` upload buffer: taken from the heap on the first `ota dev stage` and then kept
-  // (a node that never uses the dev primitives does not carry the 16 KB in .bss).
-  uint8_t* serve_buf = nullptr;
-  bool ensure_serve_buf() {
-    if (!serve_buf) serve_buf = (uint8_t*)malloc(OTA_SERVE_BUF_SIZE);
-    return serve_buf != nullptr;
-  }
-  uint32_t serve_expected = 0;   // size declared by `ota stage`
-  bool     serving = false;      // manager.serve() succeeded
+  bool     serving = false;      // ota_serve_self() succeeded
   // flash-backed self-serve: cached merkle leaves (heap, freed on re-serve) + assembled manifest of our
   // own running firmware. The payload is read from flash per block; only the metadata is held in RAM.
   // serve_self_proof is the proof-gen working buffer (>= block_count*4) — sized to OUR image's block
@@ -152,7 +140,7 @@ struct OtaContext {
       return false;
     }
     // hardware-compatibility gate (brick-safety) — refuse a .mota whose hw_id is for different hardware,
-    // independent of signature; covers a manual cross-target `ota dev want` onto an incompatible board.
+    // independent of signature; covers an operator's cross-target `ota get` onto an incompatible board.
     {
       uint8_t hdr[8], mb[256];
       uint32_t total = fetch_store.staged_size();

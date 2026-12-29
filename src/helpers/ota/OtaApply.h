@@ -4,11 +4,9 @@
 #include <stddef.h>
 #include "SignerAllowlist.h"
 
-// P6 apply (full-image, ESP32 A/B). The new image is delivered into the inactive OTA slot; the device
-// then verifies that slot against the signed manifest's image_hash (+ Ed25519/allowlist), and commits
-// by setting it as the boot partition and rebooting. Safe + rollback-capable (the bootloader validates
-// the image; a bad image rolls back). nRF52 apply is the bootloader-handoff path (separate). Functions
-// return false on platforms without an A/B OTA layout.
+// P6 apply. ESP32 (A/B): the new image ends up in the inactive OTA slot, is verified against the signed manifest's
+// image_hash (+ Ed25519/allowlist), and is committed by making that slot the boot partition and rebooting.
+// Rollback-capable (OtaBootGuard.h). nRF52 (single slot): verify + approve, then hand off to the bootloader.
 
 namespace mesh {
 namespace ota {
@@ -25,12 +23,6 @@ struct ApplyState {
   uint32_t image_size = 0;
   uint8_t  image_hash[32] = {0};
 };
-
-bool ota_apply_slot_info(uint32_t* addr, uint32_t* size);                 // the inactive A/B slot
-bool ota_apply_set_manifest(const uint8_t* mf, uint32_t len,
-                            const SignerAllowlist& allow, ApplyState& st); // parse + verify signature
-bool ota_apply_verify_slot(ApplyState& st);                              // hash the slot vs image_hash
-bool ota_apply_commit();                                                 // set-boot + reboot (no return)
 
 // Apply an ESP32 A/B `.mota` (CODEC_DETOOLS_SEQUENTIAL delta or CODEC_FULL image) and arm the inactive
 // slot; the caller reboots after the confirmation reply. `msg` (>=80 bytes) receives a human-readable

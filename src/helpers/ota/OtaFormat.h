@@ -51,7 +51,7 @@ static const uint32_t MOTA_SIGNED_LEN    = 165;  // bytes the signature covers (
 // "RAK4631", "Heltec_v3"). Same hw_id == bootable-compatible (a role switch on the same board keeps it;
 // different MCU/board differs). It sits in the SIGNED region of the manifest, so it can't be tampered.
 // The applier refuses a `.mota` whose hw_id differs from the device's own (brick-safety, esp. for a manual
-// cross-target `ota dev want`). An empty hw_id on either side = "unknown", and the check is skipped.
+// cross-target `ota get`). An empty hw_id on either side = "unknown", and the check is skipped.
 static const uint8_t  MOTA_HW_ID_LEN   = 32;
 
 static const uint8_t  MFLAG_FULL       = 0x01;   // 0 = delta/partial, 1 = full image

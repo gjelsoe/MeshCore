@@ -2,7 +2,6 @@
 #include "OtaBootGuard.h"
 #include "OtaContext.h"
 #include "FolderMotaStore.h"   // `ota pull <#> folder` destination (set_mid on the connected folder store)
-#include "OtaVerify.h"
 #include "OtaSelf.h"
 #include "OtaFit.h"       // ota_fit_short(): why autofetch skipped an update
 #include "OtaTargets.h"   // ota_target_env_name(): human-readable name for a target_id (no string on the wire)
@@ -19,13 +18,6 @@
 
 namespace mesh {
 namespace ota {
-
-static uint32_t parse_u32(const char* s) {
-  uint32_t n = 0;
-  while (*s == ' ') s++;
-  while (*s >= '0' && *s <= '9') n = n * 10 + (uint32_t)(*s++ - '0');
-  return n;
-}
 
 // Parse exactly `n` bytes from the first 2*n hex digits of `s`. Utils::fromHex() demands the WHOLE string be
 // exactly 2*n chars, so it can't be used on a token followed by more arguments (`<mid8> fetch`) or on a longer
@@ -113,10 +105,8 @@ static bool is_cmd(const char* a, const char* names, const char** rest) {
 
 // The everyday OTA surface is BitTorrent-shaped: `ota` shows what you're holding (your running firmware
 // as a full mOTA + your one fetch session), `ota neighbors` shows the mOTAs heard around you, `ota pull`
-// starts fetching one, `ota drop` frees the session. The raw primitives (manual content load, low-level
-// apply steps) live under `ota dev ...` so they don't clutter the everyday surface. Every reply fits one
-// packet so it works as remote-admin over LoRa.
-static bool handle_dev(const char* d, char* reply, OtaContext& c);
+// starts fetching one, `ota drop` frees the session. Every reply fits one packet so it works as remote-admin
+// over LoRa.
 
 static const char* fl_state_word(OtaFastLane::State s) {
   static const char* const W[] = { "idle", "asking", "go sent", "switching", "contacting", "active", "finishing",
@@ -136,11 +126,6 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     explicit OperatorTx(OtaAirtime& x) : air(x) { air.operator_tx = true; }
     ~OperatorTx() { air.operator_tx = false; }
   } operator_tx(c.air);
-
-  // ---- raw / internal primitives, tucked under `ota dev ...` ----
-  if (is_cmd(a, "dev", &rest)) {
-    return handle_dev(rest, reply, c);
-  }
 
   // ---- help: list the commands in plain words (aliases in parentheses) ----
   if (is_cmd(a, "help|?|h", &rest)) {
@@ -396,7 +381,7 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     c.manager.reset_session(); c.manager.want(0); c.manager.want_mid(nullptr); c.manager.clear_oneshot();
     c.manager.forget_fetch_only();
     c.manager.set_fetch_store(&c.fetch_store);   // revert to the default flash store (a folder pull switched it)
-    c.fetch_store.discard(); c.serving = false; c.serve_expected = 0; c.session_started_ms = 0;   // also in flash
+    c.fetch_store.discard(); c.serving = false; c.session_started_ms = 0;   // also in flash
     snprintf(reply, 160, "OK dropped session (was %c mid=%s) and erased the staged copy; slot free for a new pull",
              fstate_char(fs), midhx);
 
@@ -805,97 +790,6 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
 
   } else {
     strcpy(reply, "Unknown OTA command. Type `ota help`.");
-  }
-  return true;
-}
-
-// Raw / internal primitives (manual content load + low-level apply steps), under `ota dev ...`.
-static bool handle_dev(const char* d, char* reply, OtaContext& c) {
-  if (strncmp(d, "stage ", 6) == 0) {
-    uint32_t sz = parse_u32(d + 6);
-    if (sz == 0 || sz > OTA_SERVE_BUF_SIZE) { sprintf(reply, "ERR size 1..%u", OTA_SERVE_BUF_SIZE); }
-    else if (!c.ensure_serve_buf()) { strcpy(reply, "ERR out of memory for the upload buffer"); }
-    else { memset(c.serve_buf, 0xFF, sz); c.serve_expected = sz; c.serving = false;
-           sprintf(reply, "OK stage %u bytes", (unsigned)sz); }
-
-  } else if (strncmp(d, "recv ", 5) == 0) {
-    const char* p = d + 5; uint32_t off = parse_u32(p);
-    const char* hex = strchr(p, ' ');
-    if (!hex) { strcpy(reply, "ERR usage: ota dev recv <off> <hex>"); return true; }
-    hex++;
-    int blen = (int)strlen(hex) / 2;
-    uint8_t tmp[80];
-    if (blen <= 0 || blen > (int)sizeof(tmp) || !mesh::Utils::fromHex(tmp, blen, hex)) strcpy(reply, "ERR hex");
-    else if (off + blen > c.serve_expected) strcpy(reply, "ERR off>size (stage first)");
-    else { memcpy(c.serve_buf + off, tmp, blen); sprintf(reply, "OK %d@%u", blen, (unsigned)off); }
-
-  } else if (strncmp(d, "serve self", 10) == 0) {     // host our own running firmware, served from flash
-    if (ota_serve_self(c, 0)) {
-      c.serving = true;
-      char midhx[9]; mesh::Utils::toHex(midhx, c.serve_self_manifest + MOTA_OFF_ROOT, 4);   // mid = root[0..4)
-      uint32_t img = rd_u32le(c.serve_self_manifest + MOTA_OFF_IMAGE_SIZE);
-      sprintf(reply, "OK serving self fw mid=%s (%u B, flash-backed) — peers can pull it", midhx, (unsigned)img);
-    } else strcpy(reply, "ERR serve self (no EndF / image too big / OOM)");
-  } else if (strncmp(d, "serve", 5) == 0) {
-    if (!c.serve_buf || c.serve_expected == 0) { strcpy(reply, "ERR nothing staged (ota dev stage first)"); return true; }
-    c.serving = c.manager.serve(c.serve_buf, c.serve_expected);
-    if (!c.serving) { strcpy(reply, "ERR serve (bad .mota)"); return true; }
-    VerifyResult r = ota_verify(c.serve_buf, c.serve_expected, c.allow);
-    sprintf(reply, "OK serving | root=%d img=%d sig=%d trust=%d", r.root_ok, r.image_ok, r.sig_ok, r.trusted);
-
-  } else if (strncmp(d, "resume", 6) == 0) {     // re-adopt a container already staged in flash (test/debug)
-    bool ok = c.manager.resumeStaged(nullptr);
-    sprintf(reply, "%s resume: sess=%c %u/%u", ok ? "OK" : "ERR", fstate_char(c.manager.fetchState()),
-            (unsigned)c.manager.blocksHave(), (unsigned)c.manager.blocksTotal());
-
-  } else if (strncmp(d, "announce", 8) == 0) {
-    if (!c.serving) { strcpy(reply, "ERR not serving (ota dev serve first)"); return true; }
-    c.manager.announce();
-    strcpy(reply, "OK announced");
-
-  } else if (strncmp(d, "verify", 6) == 0) {
-    const uint8_t* buf; uint32_t len;
-    if (c.manager.fetchState() == OtaManager::COMPLETE) { buf = c.fetch_store.data(); len = c.fetch_store.staged_size(); }
-    else { buf = c.serve_buf; len = c.serve_expected; }
-    if (len == 0 || !buf) { strcpy(reply, "ERR nothing to verify (flash-staged: applydelta verifies)"); return true; }
-    VerifyResult r = ota_verify(buf, len, c.allow);
-    sprintf(reply, "verify parsed=%d root=%d img=%d signed=%d sig=%d trust=%d | ok=%d auto=%d",
-            r.parsed, r.root_ok, r.image_ok, r.is_signed, r.sig_ok, r.trusted, r.integrity_ok(), r.auto_appliable());
-
-  } else if (strncmp(d, "want ", 5) == 0) {
-    const char* p = d + 5; while (*p == ' ') p++;
-    if (strncmp(p, "auto", 4) == 0) { c.manager.want(0); c.manager.want_mid(nullptr); strcpy(reply, "OK auto (own target only)"); }
-    else { uint32_t t = (uint32_t)strtoul(p, nullptr, 16); c.manager.want(t); c.manager.want_mid(nullptr);
-           sprintf(reply, "OK cross-target: will fetch %08X (you ensure HW compatible)", (unsigned)t); }
-
-  } else if (strncmp(d, "apply", 5) == 0) {
-    const char* sub = d + 5; while (*sub == ' ') sub++;
-    if (strncmp(sub, "slot", 4) == 0) {
-      uint32_t addr = 0, size = 0;
-      if (ota_apply_slot_info(&addr, &size)) sprintf(reply, "inactive slot addr=0x%X size=%u", (unsigned)addr, (unsigned)size);
-      else strcpy(reply, "ERR no A/B slot (apply unsupported on this build)");
-    } else if (strncmp(sub, "manifest", 8) == 0) {
-      if (c.serve_buf && c.serve_expected && ota_apply_set_manifest(c.serve_buf, c.serve_expected, c.allow, c.apply_st))
-        sprintf(reply, "manifest ok img=%u sig=%d trust=%d", (unsigned)c.apply_st.image_size, c.apply_st.sig_ok, c.apply_st.trusted);
-      else strcpy(reply, "ERR manifest parse / not full-image / unsupported");
-    } else if (strncmp(sub, "verify", 6) == 0) {
-      bool ok = ota_apply_verify_slot(c.apply_st);
-      sprintf(reply, "slot image_hash %s (size=%u)", ok ? "MATCH" : "MISMATCH", (unsigned)c.apply_st.image_size);
-    } else if (strncmp(sub, "commit", 6) == 0) {
-      if (!c.apply_st.slot_ok) { strcpy(reply, "ERR run 'ota dev apply verify' first (slot must match)"); return true; }
-      bootguard_arm(nullptr);             // trial the new slot (dev path: no manifest id)
-      ota_apply_commit();                 // set boot partition + reboot; no return
-      strcpy(reply, "ERR commit failed (no A/B slot?)");
-    } else {
-      strcpy(reply, "ERR ota dev apply (slot|manifest|verify|commit)");
-    }
-
-  } else if (strncmp(d, "clear", 5) == 0) {
-    c.serve_expected = 0; c.serving = false; c.fetch_store.clear(); c.manager.reset_session();
-    strcpy(reply, "OK cleared");
-
-  } else {
-    strcpy(reply, "ota dev: stage|recv|serve|announce|verify|want|apply slot|manifest|verify|commit|clear");
   }
   return true;
 }

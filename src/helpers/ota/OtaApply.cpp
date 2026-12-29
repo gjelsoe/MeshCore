@@ -35,59 +35,6 @@ namespace ota {
 
 #if defined(ESP32_PLATFORM)
 
-bool ota_apply_slot_info(uint32_t* addr, uint32_t* size) {
-  const esp_partition_t* p = esp_ota_get_next_update_partition(nullptr);
-  if (!p) return false;
-  if (addr) *addr = p->address;
-  if (size) *size = p->size;
-  return true;
-}
-
-bool ota_apply_set_manifest(const uint8_t* mf, uint32_t len, const SignerAllowlist& allow, ApplyState& st) {
-  st = ApplyState();
-  ota_apply_slot_info(&st.slot_addr, &st.slot_size);
-  MotaManifest m;
-  if (!mota_parse_manifest(mf, len, m)) return false;
-  if (!m.is_full()) return false;            // A/B apply takes a full image (delta would need decode)
-  st.image_size = m.image_size;
-  memcpy(st.image_hash, m.image_hash, 32);
-  st.manifest_ok = true;
-  if (m.is_signed()) {
-    mesh::Identity signer(m.signer_pubkey);
-    st.sig_ok = signer.verify(m.signature, m.manifest_start, (int)m.signed_len);
-    st.trusted = st.sig_ok && allow.contains(m.signer_pubkey);
-  }
-  return true;
-}
-
-bool ota_apply_verify_slot(ApplyState& st) {
-  st.slot_ok = false;
-  if (!st.manifest_ok || st.image_size == 0 || st.image_size > st.slot_size) return false;
-  const esp_partition_t* p = esp_ota_get_next_update_partition(nullptr);
-  if (!p) return false;
-  SHA256 sha;
-  uint8_t buf[512];
-  uint32_t off = 0;
-  while (off < st.image_size) {
-    uint32_t n = st.image_size - off; if (n > sizeof(buf)) n = sizeof(buf);
-    if (esp_partition_read(p, off, buf, n) != ESP_OK) return false;
-    sha.update(buf, n);
-    off += n;
-  }
-  uint8_t h[32];
-  sha.finalize(h, 32);
-  st.slot_ok = (memcmp(h, st.image_hash, 32) == 0);
-  return st.slot_ok;
-}
-
-bool ota_apply_commit() {
-  const esp_partition_t* p = esp_ota_get_next_update_partition(nullptr);
-  if (!p) return false;
-  if (esp_ota_set_boot_partition(p) != ESP_OK) return false;
-  esp_restart();   // does not return
-  return true;
-}
-
 // --- detools callback context -----------------------------------------------------------------
 // The delta base is the running OTA slot; the reconstructed image is streamed into the inactive slot
 // via esp_ota_write (sequential, append-only -- matches detools' sequential output ordering) and
@@ -438,11 +385,7 @@ void ota_reboot_to_apply() { esp_restart(); }  // boots the slot armed by ota_ap
 
 #elif defined(NRF52_PLATFORM)  // single-slot: verify + mark APPROVED + hand off to the bootloader
 
-// ESP32 A/B-only entry points are unsupported on nRF52.
-bool ota_apply_slot_info(uint32_t*, uint32_t*) { return false; }
-bool ota_apply_set_manifest(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st) { st = ApplyState(); return false; }
-bool ota_apply_verify_slot(ApplyState&) { return false; }
-bool ota_apply_commit() { return false; }
+// ESP32 A/B-only entry point, unsupported on nRF52.
 bool ota_apply_detools_mota(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg) { st = ApplyState(); strcpy(msg, "use ota_apply_mota_nrf52"); return false; }
 
 // Default for every build: ExtraFS (companion) or unknown, so stage below 0xD3000. Repeater and sensor
@@ -592,10 +535,6 @@ bool ota_apply_mota_nrf52(const uint8_t* buf, uint32_t len, const SignerAllowlis
 
 #else  // native / other platforms
 
-bool ota_apply_slot_info(uint32_t*, uint32_t*) { return false; }
-bool ota_apply_set_manifest(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st) { st = ApplyState(); return false; }
-bool ota_apply_verify_slot(ApplyState&) { return false; }
-bool ota_apply_commit() { return false; }
 bool ota_apply_detools_mota(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg) { st = ApplyState(); strcpy(msg, "unsupported"); return false; }
 bool ota_apply_mota_nrf52(const uint8_t*, uint32_t, const SignerAllowlist&, ApplyState& st, char* msg, bool) { st = ApplyState(); strcpy(msg, "unsupported"); return false; }
 void ota_reboot_to_apply() {}
