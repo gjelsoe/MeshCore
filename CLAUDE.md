@@ -148,7 +148,7 @@ codec 4 install with the new bootloader; high staging with a delta > 86 KB on nR
   nothing at `-Os` (429,328 B) and is 7.7 KB larger at `-Ofast`.
 - `-Ofast` also turned on `-ffast-math`, where the compiler may assume there are no NaNs. `-Os` has normal float rules.
 - A delta from an `-Ofast` build to an `-Os` build is ~196 KB, over the 155,648 B of room: USB/Bluetooth once per repeater.
-- The env names are unchanged, so the OTA target ids are too. The test env `Heltec_t096_repeater_Os` is another target.
+- The env names are unchanged, so the OTA target ids are too.
 - The T096 test build boots; radio, display and an OTA install at `-Os`, and the other boards' repeaters, are not tested yet.
 
 ## Clean-up 2026-12-29 (host-tested only)
