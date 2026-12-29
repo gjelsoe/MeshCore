@@ -12,8 +12,8 @@ install it. (For the technical wire format, see [the OTA protocol spec](ota_prot
 > bootloader side much further in his own branch ([`mikecarper/Adafruit_nRF52_Bootloader_OTAFIX` `feature/ota-delta-apply`](https://github.com/mikecarper/Adafruit_nRF52_Bootloader_OTAFIX/tree/feature/ota-delta-apply)); his bootloader is a separate development and does
 > not work together with this firmware's advanced features (see the protocol document).
 
-> **Is my node supported?** OTA works on **ESP32** boards (e.g. Heltec V3) and on the **RAK4631** (nRF52,
-> which needs the special MeshCore bootloader). Other boards build fine but can't self-update yet.
+> **Is my node supported?** OTA works on **ESP32** boards (e.g. Heltec V3 and V4) and on **nRF52** boards with the
+> OTAFIX bootloader for this firmware (e.g. RAK4631, Heltec T096 and T114). Other platforms can't self-update yet.
 > An nRF52 **companion** has no OTA: update it over USB.
 
 ---
@@ -368,9 +368,7 @@ downloads something else, on nRF52.
 OTA distributes **`.mota`** files — a packaged, verifiable firmware image (full image or a small "delta"
 that only contains what changed). You get them by:
 
-- **Downloading a build.** This fork publishes a rolling **`dev-latest`** release on GitHub with the
-  current firmware for many boards, each accompanied by a `.full.mota` and a tiny `.delta.mota`. Grab the
-  one for your board to test.
+- **Getting one from whoever maintains your firmware.** It must be a delta from the exact firmware your node runs.
 - **Building your own** with the browser push page `tools/mota/web/mota_push.html` — it packages and signs a
   `.mota` from your build (see [its README](../tools/mota/web/README.md)). This is for people distributing
   updates, not everyday operators. (The standalone `motatool` CLI still makes format 2, which this firmware

@@ -49,7 +49,7 @@ editor, `SensorManager::powersaving_enabled`, FUNDING.yml (IoTThinks).
 | LZMA unwrap (codec 3), LzmaDec from 7-Zip 26.06 (public domain) | `OtaLzma.{h,cpp}`, `src/helpers/ota/lzma/` |
 | LZMA check for codec 4; `lzma/ota_lzma.{c,h}` is byte-identical with the bootloader's copy | `OtaInplaceLzma.{h,cpp}` |
 | Previous delta re-served (ESP32: running slot; nRF52: staging area) | `OtaTailSource.{h,cpp}` |
-| USB/WiFi folder seeder protocol | `MotaSeederProto.h`, `MotaSourceSerial.cpp`, `FolderMotaStore.cpp` |
+| USB folder seeder protocol (`FolderMotaStore`: only with `OTA_FOLDER_PULL`) | `MotaSeederProto.h`, `MotaSourceSerial.cpp`, `FolderMotaStore.cpp` |
 | nRF52 flash layout (must match the bootloader byte for byte) | `OtaFlashLayout_nrf52.h`, `OtaBlInfo.h` |
 | Mesh integration (loop: boot resume, host adopt, `host_step`, tail open, auto-install) | `src/Mesh.cpp` |
 | Python reference (`.mota` build/verify, LZMA wrap) | `tools/mota/motalib.py` |
@@ -137,6 +137,18 @@ Not yet verified on hardware: more than two fetchers, and several holders of the
 (see "Changes 2026-12-23"); bootloader refusals (same again, other board, older / `install force`); power loss during a
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
+
+## Clean-up 2026-12-29 (host-tested only)
+
+The maintainer's choices from the feature inventory; tag `lota-backup-2026-12-29` is the state before it.
+
+- Behind a define, off by default: `OTA_FOLDER_PULL` (`ota get <#> folder [validate]`, also the answers to
+  `OTA_GET_LEAVES`) and `RADIO_MODE_TEST` (`fltest`, repeater). `[env:native]` sets the first so the tests cover it.
+- Removed: `ota dev`, codec 2 installs on ESP32, the RAM-staged ESP32 install (`ENABLE_OTA` now needs `OTA_FLASH_STORE`),
+  `OtaTrace`, `BlockBitmap.h`, the WiFi companion's ports 5001 (motatool folder) and 5002 (`ota` console).
+- nRF52 has no `serve all` (`OTA_SELF_IMAGE` 0): `ota_serve_self()` only checks the EndF there, no leaves in RAM.
+- With `OTA_FOLDER_PULL` the folder destination comes with `ota folder on` (it came with port 5001). No host answers the
+  capture requests today.
 
 ## A source that offers nothing any more 2026-12-29 (host-tested only)
 

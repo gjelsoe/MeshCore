@@ -13,9 +13,8 @@
 //
 //   - DELTA (sequential codecs): the whole container is staged bottom-aligned in the slot. At apply the
 //     decoder reads the patch from it, the base from the running slot, and writes to the inactive slot
-//     from offset 0. The decoded
-//     image fills the slot from offset 0, so plan_layout refuses unless `image_size + container` fits
-//     (the output must never reach the bottom-staged container; the fit makes them disjoint).
+//     from offset 0. plan_layout refuses unless `image_size + container` fits (the output must never
+//     reach the bottom-staged container; the fit makes them disjoint).
 //
 //   - FULL (codec full): the payload IS the final image (no decode), so it streams straight to slot
 //     offset 0 while the small header+manifest+merkle-leaves and the trailer persist at the bottom of the
