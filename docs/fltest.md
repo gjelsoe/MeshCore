@@ -4,6 +4,9 @@ A test tool for one question: **how much link margin does a LoRa setting have on
 used to check that the OTA fastlane preset (e.g. SF5/125 kHz) holds up between two neighbour repeaters before
 relying on it. It is not meant for normal operation.
 
+**Not in a normal build.** Add `-D RADIO_MODE_TEST=1` to the repeater's `build_flags` on both nodes; without it the
+repeater does not know the command (it takes about 4 KB of flash).
+
 One repeater receives, the other sends a *power staircase*: 20 packets of 64 bytes at the node's configured TX
 power, then 3 dB lower, and so on down to −9 dBm (the SX1262 minimum). The receiver counts the packets that got
 through at each step and averages their RSSI and SNR. The step where packets start to go missing shows the

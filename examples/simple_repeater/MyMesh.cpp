@@ -1251,7 +1251,9 @@ bool MyMesh::otaFastLaneRadio(bool on, float freq, float bw, uint8_t sf, uint8_t
   if (isTransmitting()) return false;                    // let the packet on the air finish first
   if (on) {
     if (set_radio_at || revert_radio_at) return false;   // `tempradio` is in use: leave the radio alone
+#if RADIO_MODE_TEST
     if (_rmt.active()) return false;                     // so is `fltest`
+#endif
     if (!fl_retune(radio_driver, freq, bw, sf, cr, 0)) return false;
     _prefs.getRadioPrefs()->applyRxPowerSaving(sf, bw);
   } else {
@@ -1262,6 +1264,7 @@ bool MyMesh::otaFastLaneRadio(bool on, float freq, float bw, uint8_t sf, uint8_t
 }
 #endif
 
+#if RADIO_MODE_TEST
 // ---- `fltest`: LoRa link margin bench test (RadioModeTest.h) ------------------------------------------------
 // The test retunes the radio like the OTA fastlane does (frequency/bw/sf/cr only), so it works on every radio.
 struct RepeaterRmtPort : RmtPort {
@@ -1375,9 +1378,12 @@ void MyMesh::handleFlTest(const char* a, char* reply) {
              md.name, freq, (unsigned long)(RMT_RX_WAIT_MS / 60000), on_mesh ? " (ON THE MESH FREQUENCY)" : "");
   }
 }
+#endif
 
 void MyMesh::applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) {
+#if RADIO_MODE_TEST
   _rmt.stop(millis(), "stopped by tempradio");   // back on the mesh settings first
+#endif
 #if defined(ENABLE_OTA)
   mesh::ota::ota_ctx().fastlane.abort(0);   // an operator's `tempradio` wins over an OTA fastlane
 #endif
@@ -1824,8 +1830,10 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, ClientInfo* sender, char *
     const char* filter_args = (command[6] == ' ') ? command + 7 : "";
     _filter.handleCommand(filter_args, reply, *_fs, sender);
 #endif
+#if RADIO_MODE_TEST
   } else if (strncmp(command, "fltest", 6) == 0 && (command[6] == ' ' || command[6] == '\0')) {
     handleFlTest(command + 6, reply);
+#endif
   } else{
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
   }
@@ -1936,10 +1944,12 @@ void MyMesh::handleBatteryCmd(const char* args, char* reply) {
 }
 
 void MyMesh::loop() {
+#if RADIO_MODE_TEST
   if (_rmt.active()) {
     _rmt.loop(millis());
     if (_rmt.holdsRadio()) return;   // `fltest` owns the radio: the mesh (incl. OTA) waits until it is back
   }
+#endif
 
 #ifdef WITH_BRIDGE
   bridge.loop();
@@ -2044,7 +2054,9 @@ bool MyMesh::hasPendingWork() const {
   if (bridge.isRunning()) return true;  // bridge needs WiFi radio, can't sleep
 #endif
 
+#if RADIO_MODE_TEST
   if (_rmt.active()) return true;   // `fltest` polls the radio itself: no sleep while it runs
+#endif
 
   // PowerSaving variant
   return _mgr->getOutboundTotal() > 0 || _mgr->getInboundTotal() > 0 ||  // rxdelay packets wait in the inbound queue

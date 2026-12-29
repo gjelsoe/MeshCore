@@ -47,7 +47,10 @@
   #include "ChannelFilter.h"
 #endif
 #include "helpers/PowerSaving.h"
-#include <helpers/RadioModeTest.h>   // `fltest`: LoRa link margin bench test
+// `fltest` (LoRa link margin bench test, docs/fltest.md): -D RADIO_MODE_TEST=1 to enable, else left out
+#if RADIO_MODE_TEST
+  #include <helpers/RadioModeTest.h>
+#endif
 
 #ifdef WITH_BRIDGE
 extern AbstractBridge* bridge;
@@ -98,9 +101,11 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   ClientACL  acl;
   ReplyEchoGuard _reply_echo;
   CommonCLI _cli;
+#if RADIO_MODE_TEST
   RadioModeTest _rmt;                // `fltest` (owns the radio while it runs)
   friend struct RepeaterRmtPort;
   void handleFlTest(const char* args, char* reply);
+#endif
   uint8_t reply_data[MAX_PACKET_PAYLOAD];
   uint8_t reply_path[MAX_PATH_SIZE];
   uint8_t reply_path_len;

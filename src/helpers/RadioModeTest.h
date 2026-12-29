@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+// Only used by builds with -D RADIO_MODE_TEST=1 (repeater).
 // ---- Radio link margin bench test (`fltest`) ---------------------------------------------------------------
 // Measures how much link margin a LoRa setting has on one real link (the mesh settings, the fastlane preset, or
 // SF7/125 kHz). One node receives, the other transmits a power staircase: N packets at the node's configured TX

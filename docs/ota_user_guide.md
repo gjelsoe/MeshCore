@@ -249,7 +249,8 @@ ota config fastlane airtime 50        # use at most 50 % of the node's airtime b
 ```
 
 Both sit next to the 869.618 MHz mesh channel without overlapping it. SF5 has less range than SF7; check the
-link between the two nodes with `fltest rx lane` / `fltest tx lane` (see `docs/fltest.md`).
+link between the two nodes with `fltest rx lane` / `fltest tx lane` (a test command that needs a build with
+`-D RADIO_MODE_TEST=1`, see `docs/fltest.md`).
 
 The nodes check with each other before they move (the short code must match), and again on the new channel
 before the transfer continues there. If anything does not fit — not set up on the other node, different
