@@ -814,7 +814,11 @@ fetcher[4], seeder[4], tag(2), arg(2); sent **zero-hop**, never relayed, not pas
 On the lane the fetcher re-requests a lost block at least every 6 s (the stalled-retry backoff is capped;
 uncapped it doubled past the 30 s stall check after a few lost packets — seen on hardware). A stalled attempt,
 lost contact, an unconfirmed switch or an attempt without an ok offer (nobody answered, or only refusals) is
-retried after 20 s on the main channel, up to 3 attempts per transfer; a refused radio switch is not retried. An
+retried after 20 s on the main channel, up to 3 attempts per transfer; a refused radio switch is not retried.
+"Settings differ" uses up no attempt, as it may be corrected on the other node: after 3 such refusals in a row the
+fetcher asks every 5 min (`FL_DIFFERS_RETRY_MS`). Setting `ota config fastlane` on the fetcher, or starting the
+download again after it ended, gives new attempts at once. While a download runs beside the lane, `ota config
+fastlane` says why (`not used: ...`: too few blocks left, automatic download, no attempts left, ...). An
 attempt that ends without an offer holds the block requests for about 15 s.
 On the lane the proof comes with the data, and a missing one is asked for after the grace only (no random
 spread: nobody else is on the channel), so blocks follow each other back to back.
@@ -843,7 +847,7 @@ and its 10 % duty.
 | Transfer | seeder | serves as usual | 30 s without OTA traffic |
 | Done | fetcher | `FL_DONE` 3 times, 600 ms apart, then back | — |
 | Anything | both | | 10 minutes on the lane (`FL_MAX_MS`) |
-| Next attempt | fetcher | after 20 s on the main channel (`FL_RETRY_AFTER_MS`), max 3 attempts per transfer (`FL_ATTEMPTS`) | then the rest of the transfer stays on the main channel |
+| Next attempt | fetcher | after 20 s on the main channel (`FL_RETRY_AFTER_MS`), max 3 attempts per transfer (`FL_ATTEMPTS`); different settings: no limit, every 5 min after the third | then the rest of the transfer stays on the main channel |
 
 Only one fetcher per seeder at a time, so the operator decides how many nodes leave the mesh at once. The radio
 switch is done by the role (`Mesh::otaFastLaneRadio`): repeater and room server; it is refused while

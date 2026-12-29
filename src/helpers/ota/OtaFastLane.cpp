@@ -227,6 +227,19 @@ void OtaFastLane::send_queued(uint32_t now, bool& pending, uint32_t at, const Fl
   if (n) { _send(_ctx, b, n); if (log_open(now)) log_msg(now, true, OTA_FL_OFFER, f.arg); }
 }
 
+const char* OtaFastLane::why_not(uint32_t now, const OtaManager& m) const {
+  if (_st != IDLE || m.fetchState() != OtaManager::FETCHING) return nullptr;
+  if (!supported) return "this node type cannot switch its radio";
+  if (!preset.active() || !preset.valid()) return "fastlane is off";
+  if (!m.operator_fetch()) return "automatic download";
+  if (m.blocksTotal() < m.blocksHave() + FL_MIN_BLOCKS) return "too few blocks left";
+  if (!_tried_set || memcmp(_tried, m.fetchManifestId(), 4) != 0) return nullptr;
+  if (_no_retry) return "ended for this download";
+  if (_attempts >= FL_ATTEMPTS) return "no attempts left";
+  if ((int32_t)(now - _retry_at) < 0) return _differs >= FL_ATTEMPTS ? "asks again within 5 min" : "asks again soon";
+  return nullptr;
+}
+
 void OtaFastLane::loop(uint32_t now, OtaManager& m, bool tx_idle) {
   _now = now;
   if (_restore) {                               // a switch back that was refused: retry until it works
@@ -243,16 +256,13 @@ void OtaFastLane::loop(uint32_t now, OtaManager& m, bool tx_idle) {
 
   switch (_st) {
     case IDLE: {
-      if (!supported || !preset.active() || !preset.valid()) return;
-      if (m.fetchState() != OtaManager::FETCHING || !m.operator_fetch()) return;
+      // that transfer has ended: a new download, also of the same mota, starts with new attempts
+      if (m.fetchState() != OtaManager::FETCHING) { _tried_set = false; return; }
+      if (why_not(now, m)) return;
       const uint8_t* fid = m.fetchManifestId();
-      if (_tried_set && memcmp(_tried, fid, 4) == 0) {                // this transfer was tried before:
-        if (_no_retry || _attempts >= FL_ATTEMPTS) return;             // ... for good, or often enough
-        if ((int32_t)(now - _retry_at) < 0) return;                    // ... retry after a pause on main
-      } else {
-        memcpy(_tried, fid, 4); _tried_set = true; _attempts = 0; _no_retry = false;
+      if (!_tried_set || memcmp(_tried, fid, 4) != 0) {
+        memcpy(_tried, fid, 4); _tried_set = true; _attempts = 0; _differs = 0; _no_retry = false;
       }
-      if (m.blocksTotal() < m.blocksHave() + FL_MIN_BLOCKS) return;  // nearly done: not worth it
       memcpy(_mid, fid, 4); _attempts++;
       static const uint8_t none[4] = {0, 0, 0, 0};
       _worst = 0xFFFF;
@@ -273,6 +283,15 @@ void OtaFastLane::loop(uint32_t now, OtaManager& m, bool tx_idle) {
                 : _worst == OFFER_BUSY    ? "neighbour busy with another fastlane"
                 : _worst == OFFER_NO_LANE ? "neighbour has no fastlane"
                                           : "no direct neighbour with this update answered");
+        // Different settings are a mistake that may be corrected on either node, and this node cannot tell when the
+        // other one was: that uses up no attempt, but is asked rarely after a while (asking holds the transfer 15 s).
+        if (_worst == OFFER_DIFFERS) {
+          if (_attempts) _attempts--;
+          if (_differs < 255) _differs++;
+          if (_differs >= FL_ATTEMPTS) _retry_at = now + FL_DIFFERS_RETRY_MS;
+        } else {
+          _differs = 0;
+        }
       }
       return;
     }

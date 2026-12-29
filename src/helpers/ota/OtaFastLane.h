@@ -47,6 +47,7 @@ namespace ota {
 #define FL_RETRY_CAP_MS      6000     // fetcher on the lane: re-request a lost block at least this often
 #define FL_ATTEMPTS          3        // fetcher: fastlane attempts per transfer (a stall/lost contact is retried)
 #define FL_RETRY_AFTER_MS    20000    // ... after this long back on the main channel
+#define FL_DIFFERS_RETRY_MS  300000UL // ... after FL_ATTEMPTS refusals in a row for different settings: ask this often
 #define FL_MAX_MS            600000UL // hard cap on the fastlane (10 min), like `tempradio`
 #define FL_DONE_TRIES        3        // fetcher: FL_DONE sent this many times ...
 #define FL_DONE_EVERY_MS     600      // ... this far apart
@@ -102,7 +103,14 @@ public:
   // Leave the fastlane now (e.g. operator turned it off).
   void abort(uint32_t now) { if (_st != IDLE) { _no_retry = true; back(now, "stopped"); } }
 
+  // The operator set the fastlane (or turned it off): leave it if it is in use, and give the running transfer new
+  // attempts; the ones already spent were with the old settings.
+  void set_preset(const FastLanePreset& p, uint32_t now) { abort(now); preset = p; _tried_set = false; _differs = 0; }
+
   State state() const { return _st; }
+  // Fetcher: why the running download is not on the fastlane, or on its way there; nullptr = no download, or
+  // nothing in the way (the next loop() asks the neighbours).
+  const char* why_not(uint32_t now, const OtaManager& m) const;
   // Fetcher: hold the transfer's own requests during the handshake, so the seeder's TX queue drains and it
   // hears GO (a seeder answering a REQ transmits a whole block back to back and can't receive meanwhile) —
   // and on the lane until the seeder's PONG: block requests there made the seeder send DATA trains that
@@ -136,6 +144,7 @@ private:
   uint8_t _tried[4] = {0, 0, 0, 0};    // fetcher: mid of the transfer the attempts below belong to
   bool    _tried_set = false;
   uint8_t _attempts = 0;               // fetcher: fastlane attempts for _tried
+  uint8_t _differs = 0;                // fetcher: attempts in a row refused for different settings (not in _attempts)
   bool    _no_retry = false;           // last attempt ended for good (done, radio refused, stopped)
   uint32_t _retry_at = 0;              // fetcher: not before this (back on the main channel for a while)
   uint32_t _t0 = 0;                    // state entry

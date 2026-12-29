@@ -263,7 +263,10 @@ before the transfer continues there. If anything does not fit — not set up on 
 settings, no contact on the new channel — the transfer simply carries on on the normal channel, and
 `ota config fastlane` shows why under `last:`. A lost packet on the fastlane is asked for again after about a
 second (then 2, 4 and 6 s if it keeps failing); after 30 s without a new block the node gives up and goes back.
-If it stalled, lost contact or found no neighbour that was ready, the node tries the fastlane again after 20 s (up to 3 times per update). Both nodes are back on the normal channel when the download is
+If it stalled, lost contact or found no neighbour that was ready, the node tries the fastlane again after 20 s (up to 3 times per update).
+If the settings differ, correct either node: the download asks again at once when you set it on the node that downloads,
+and within 5 minutes when you set it on the other. `not used:` tells why a running download stays on the normal
+channel, for example because fewer than 4 blocks are left. Both nodes are back on the normal channel when the download is
 done, after 30 s without progress, and after 10 minutes at the latest. While they are on the fastlane they
 do not repeat normal mesh traffic, so update one node at a time. Downloads that start by themselves
 (autofetch) never use the fastlane.

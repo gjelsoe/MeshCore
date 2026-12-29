@@ -138,6 +138,12 @@ Not yet verified on hardware: more than two fetchers, and several holders of the
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
 
+## Fastlane: new attempts after a corrected setting 2026-12-29 (host-tested only)
+
+- Seen on hardware: SF5 on the fetcher, SF7 on the seeder. The 3 attempts went to "settings differ" and correcting the
+  preset did not help before a reboot. Now `set_preset()` and a new download give new attempts, and that refusal uses
+  none (asked every 5 min after the third). `ota config fastlane` shows `not used: <why>` (`why_not()`).
+
 ## nRF52 repeaters use -Os 2026-12-29
 
 - `arch/nrf52/pio_repeater_os.py`, a `pre:` script in `[nrf52_base]`, swaps the platform's `-Ofast` for `-Os` in every env

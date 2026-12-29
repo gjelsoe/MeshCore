@@ -2178,6 +2178,62 @@ TEST(OtaFastLane, ARefusalNeitherStopsTheRequestsNorFurtherAttempts) {
 
 // A seeder that is pairing with one fetcher tells another one "busy" (it used to stay silent, which read as "no
 // direct neighbour with this update answered"), without losing the offer to the first.
+// Seen on hardware (2026-12-29): SF5 on the fetcher, SF7 on the seeder. The three attempts were spent on "settings
+// differ", and correcting the preset did not help before a reboot.
+TEST(OtaFastLane, CorrectedSettingsAreTriedAgain) {
+  const std::string differs = "neighbour's fastlane settings differ";
+  FastLanePreset sf5 = eu_preset(); sf5.sf = 5;
+  {                                                // corrected on the fetcher: asks at once
+    FlRig r; r.ff.fl.preset = sf5;
+    fl_step(400);
+    ASSERT_EQ(r.ff.fl.last_result(), differs);
+    r.ff.fl.set_preset(eu_preset(), g_fl_now);
+    EXPECT_TRUE(fl_until([&] { return r.ff.fl.state() == OtaFastLane::F_ACTIVE; }, 20));
+  }
+  {                                                // corrected on the seeder: the fetcher asks again by itself
+    FlRig r; r.fs.fl.preset = sf5;
+    fl_step(400);
+    ASSERT_EQ(r.ff.fl.last_result(), differs);
+    EXPECT_STREQ(r.ff.fl.why_not(g_fl_now, r.client), "asks again within 5 min");
+    r.fs.fl.set_preset(eu_preset(), g_fl_now);
+    EXPECT_TRUE(fl_until([&] { return r.ff.fl.state() == OtaFastLane::F_ACTIVE; }, FL_DIFFERS_RETRY_MS / 500 + 20));
+  }
+  {                                                // never corrected: asked rarely, the transfer goes on
+    FlRig r; r.fs.fl.preset = sf5;
+    fl_step(400);
+    int asked = 0;
+    for (int i = 0; i < 3600; i++) { auto b = r.ff.fl.state(); fl_step(1); asked += b == OtaFastLane::IDLE && r.ff.fl.state() == OtaFastLane::F_ASKED; }
+    EXPECT_GE(asked, 4); EXPECT_LE(asked, 6);      // 30 min
+  }
+}
+
+// Any other failure still has FL_ATTEMPTS per download; a new download of the same mota starts over.
+TEST(OtaFastLane, ANewDownloadGetsNewAttempts) {
+  FlRig r; r.fs.drop_type[OTA_FL_OFFER] = true;
+  fl_step(400);
+  EXPECT_STREQ(r.ff.fl.why_not(g_fl_now, r.client), "no attempts left");
+  fl_step(2000);
+  EXPECT_EQ(r.ff.fl.state(), OtaFastLane::IDLE);
+  r.fs.drop_type[OTA_FL_OFFER] = false;
+  r.client.reset_session();
+  fl_step(1);
+  r.client.pull(r.mid, SIM_TARGET_ID, false, true);
+  for (int g = 0; g < 2000 && r.client.fetchState() != OtaManager::FETCHING; g++) {
+    if (g_q.empty()) { g_clk += 5000; r.client.set_clock(g_clk); r.client.loop(); continue; }
+    SimMsg m = std::move(g_q.front()); g_q.erase(g_q.begin());
+    m.dest->on_message(m.bytes.data(), (uint16_t)m.bytes.size());
+  }
+  ASSERT_EQ(r.client.fetchState(), OtaManager::FETCHING);
+  EXPECT_TRUE(fl_until([&] { return r.ff.fl.state() == OtaFastLane::F_ACTIVE; }, 20));
+}
+
+TEST(OtaFastLane, SaysWhyItIsNotUsed) {
+  { FlRig r(false); EXPECT_STREQ(r.ff.fl.why_not(g_fl_now, r.client), "automatic download"); }
+  { FlRig r; r.ff.fl.preset = FastLanePreset(); EXPECT_STREQ(r.ff.fl.why_not(g_fl_now, r.client), "fastlane is off"); }
+  FlRig r; EXPECT_EQ(r.ff.fl.why_not(g_fl_now, r.client), nullptr);
+  r.client.reset_session(); EXPECT_EQ(r.ff.fl.why_not(g_fl_now, r.client), nullptr);
+}
+
 TEST(OtaFastLane, ABusySeederSaysSo) {
   FlRig r; r.ff.drop_type[OTA_FL_GO] = true;          // keep the seeder in S_OFFERED
   ASSERT_TRUE(fl_until([&] { return r.fs.fl.state() == OtaFastLane::S_OFFERED; }, 20));

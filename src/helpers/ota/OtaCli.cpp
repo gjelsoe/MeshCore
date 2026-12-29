@@ -718,7 +718,7 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
       }
       if (*v) {
         if (strncmp(v, "off", 3) == 0) {
-          fl.abort(millis()); fl.preset = FastLanePreset(); c.config_dirty = true;
+          fl.set_preset(FastLanePreset(), millis()); c.config_dirty = true;
         } else {
           char* e = nullptr;
           double f = strtod(v, &e), bw = e ? strtod(e, &e) : 0;
@@ -730,7 +730,7 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
             strcpy(reply, "ERR usage: ota config fastlane <MHz> <kHz> <sf 5-12> <cr 5-8> | off  (EU: 869.475 125 7 5)");
             return true;
           }
-          fl.abort(millis()); fl.preset = np; c.config_dirty = true;
+          fl.set_preset(np, millis()); c.config_dirty = true;
         }
       }
       if (!fl.preset.active()) {
@@ -747,6 +747,9 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
                  fl.supported ? "" : " (this node type cannot switch its radio)",
                  fl.state() != OtaFastLane::IDLE ? " | now: " : (fl.last_result()[0] ? " | last: " : ""),
                  fl.state() != OtaFastLane::IDLE ? fl_state_word(fl.state()) : fl.last_result());
+        // a download is running, but not there: say why (this goes before the counters when the line gets long)
+        const char* why = fl.why_not(millis(), c.manager);
+        if (why && n > 0 && n < 160) n += snprintf(reply + n, 160 - n, " | not used: %s", why);
         // handshake messages heard since boot (req offer go ack ping pong): shows which side misses what
         if (n > 0 && n < 116)
           snprintf(reply + n, 160 - n, " | heard r%u o%u g%u a%u p%u q%u d%u",
