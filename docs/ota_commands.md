@@ -150,7 +150,6 @@ Lists the commands.
 Downloads an update from `ota ls` in the background. It is not installed: follow with [`ota install`](#ota-install).
 
 - `flash` must be written.
-- An id made of digits only is read as a row number: use the row number for it.
 - A download that is already running is replaced.
 
 Special builds with `-D OTA_FOLDER_PULL=1` also have `ota get <#> folder [validate]`, see the

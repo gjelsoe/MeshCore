@@ -333,7 +333,8 @@ bool handle_ota_command(const char* command, char* reply, mesh::MainBoard& board
     // resolve the catalogue row (index or explicit manifest_id)
     const OtaManager::CatRow* sel = nullptr; uint8_t mid[4];
     bool isnum = (selstr[0] == '#');
-    if (!isnum) { isnum = true; for (const char* x = selstr; *x; x++) if (*x < '0' || *x > '9') { isnum = false; break; } }
+    // 8 characters are always an id: it may consist of digits only, and the list never has that many rows
+    if (!isnum && strlen(selstr) != 8) { isnum = true; for (const char* x = selstr; *x; x++) if (*x < '0' || *x > '9') { isnum = false; break; } }
     if (isnum) {
       int idx = atoi(selstr[0] == '#' ? selstr + 1 : selstr);
       if (idx >= 1 && idx <= c.manager.catalogCount()) sel = c.manager.catalogRow((uint8_t)(idx - 1));
