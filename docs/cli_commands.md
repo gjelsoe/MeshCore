@@ -88,6 +88,8 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 **Usage:**
 - `start ota`
 
+**Note:** This opens the board's own Wi-Fi or Bluetooth update. For updates over LoRa see [OTA commands](ota_commands.md).
+
 ---
 
 ### Erase/Factory Reset

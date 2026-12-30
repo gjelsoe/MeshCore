@@ -40,6 +40,7 @@ editor, `SensorManager::powersaving_enabled`, FUNDING.yml (IoTThinks).
 |---|---|
 | Spec (format v3, LoRa protocol, nudge §8.7, host §8.8, prev-delta + `serve delta` §8.9, region §8.10, airtime §8.11, fastlane §8.12, bootloader §12) | `docs/ota_protocol.md` |
 | User guide (CLI) | `docs/ota_user_guide.md` |
+| Command look-up page: update it with every change to `OtaCli.cpp` | `docs/ota_commands.md` |
 | Engine (discovery, fetch, serve, swarm, one-shot/nudge, hosting, sources) — portable, no crypto | `src/helpers/ota/OtaManager.{h,cpp}` |
 | Device glue: stores, gates (trust / nudge / fit / base), apply, self-serve | `OtaContext.{h,cpp}`, `OtaSelf.cpp`, `OtaApply.cpp`, `OtaStoreFlash{Esp32,Nrf52}.cpp` |
 | Fastlane handshake (portable) / OTA airtime bucket / OTA region scope | `OtaFastLane.{h,cpp}` / `OtaAirtime.h` / `OtaRegion.h` |

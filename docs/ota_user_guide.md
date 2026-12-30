@@ -153,9 +153,9 @@ ota install
 ```
 
 The node verifies the firmware one last time, and if everything checks out it installs it and **reboots
-into the new version**. If the check fails, it tells you why and does **not** install. (If you haven't
-added the signer's key, an unsigned/untrusted image will only install with this explicit command — never
-automatically.)
+into the new version**. If the check fails, it tells you why and does **not** install. (An unsigned
+update only installs with this explicit command — never automatically. A signed one also needs its signer in
+`ota key`.)
 
 > **nRF52: how big an update can be.** An nRF52 node installs a *delta* (the difference from the firmware it
 > runs) and must store it before installing. With the current MeshCore bootloader the delta can be
@@ -291,8 +291,8 @@ ota key list                    # show trusted signers
 ota key rm <public-key-hex>     # stop trusting one
 ```
 
-Only updates signed by a trusted key are eligible for auto-install. Manual `ota install` still lets you
-install anything yourself, on your own responsibility.
+Only updates signed by a trusted key are eligible for auto-install. Manual `ota install` also takes an
+unsigned update, on your own responsibility, but refuses a signed one whose signer you have not added.
 
 ---
 
@@ -385,6 +385,8 @@ that only contains what changed). You get them by:
 ---
 
 ## Quick reference
+
+Every command with its options, and what the replies mean: [OTA commands](ota_commands.md).
 
 | I want to… | Command |
 |---|---|
