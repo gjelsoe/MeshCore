@@ -139,6 +139,14 @@ Not yet verified on hardware: more than two fetchers, and several holders of the
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
 
+## Fastlane: stays in use after interruptions 2026-12-30 (host-tested only)
+
+- A tester's transfer went back to the main channel halfway. An attempt that brought >= 4 blocks now gives the 3 attempts back.
+- After a reboot the resumed download counted as automatic, so never on the lane. `markOrigin()` keeps `OPER` in the
+  manifest's `approval` field of the unfinished copy (set at the start and at checkpoints, `FF` again before `finalize()`).
+  `operator_started()` is for the lane only; `operator_fetch()` and the install consent stay RAM only, as before.
+- Both are decided by the fetcher: it needs this firmware, the seeder does not.
+
 ## `ota config hops 0` also covers own packets 2026-12-30 (host-tested only)
 
 - Each relay goes by its own `hops`, so a node with 0 still had its OTA relayed by neighbours with the default 3.

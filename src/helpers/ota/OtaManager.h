@@ -378,6 +378,9 @@ public:
   bool oneshotTargetOk(uint32_t t) const { return !_target || t == _target || (_bl_target && t == _bl_target); }
   // The current fetch was started by an operator (`ota update`, a nudge, `ota get` to flash), not by autofetch.
   bool operator_fetch() const { return _os_active || _install_intent; }
+  // ... or it was, before a reboot interrupted it. Only for the choice of channel: the request itself, and with it the
+  // consent to install, does not survive a reboot.
+  bool operator_started() const { return operator_fetch() || _resumed_op; }
   // This node holds the whole mota (own firmware, folder, hosted or completed download) and can serve every block.
   bool holdsFully(const uint8_t* mid) { return resolve(mid) != nullptr; }
   bool oneshot_install() const { return _os_active && _os_install; }
@@ -543,7 +546,7 @@ public:
   // stops re-seeding a previously-completed download — callers clear the staging store right after, so the
   // re-seed view would otherwise advertise a mota we can no longer serve.
   void reset_session() {
-    _fstate = IDLE; _have = 0; _req_count = 0; _mf_retries = 0; _install_intent = false; _parked = false;
+    _fstate = IDLE; _have = 0; _req_count = 0; _mf_retries = 0; _install_intent = false; _parked = false; _resumed_op = false;
     _probe_refused = false; _adopt_intact = false; _staged_ok = false;
     forgetUnfit(OTA_UNFIT_STAGED_BETTER);
     clearReassembly();
@@ -861,6 +864,8 @@ private:
   void*      _trust_ctx = nullptr;
   ManifestGate _base_check = nullptr;
   void*      _base_ctx = nullptr;
+  bool       _resumed_op = false;              // the staged download, resumed after a reboot, was operator-started
+  void       markOrigin(bool op);              // note that in the store (kept by its checkpoints)
   bool       _install_intent = false;          // current fetch is meant to be installed here (base must match)
   ManifestGate _fit = nullptr;
   void*      _fit_ctx = nullptr;

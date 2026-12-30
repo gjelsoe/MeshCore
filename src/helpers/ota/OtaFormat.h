@@ -102,6 +102,9 @@ static const uint8_t  MH32 = 32;   // sha2-256:32 (image security anchor)
 // ---- approval marker (manifest field, after the signature) ----------------
 static const uint8_t  APPROVAL_NOT[4] = { 0xFF, 0xFF, 0xFF, 0xFF };
 static const uint8_t  APPROVAL_YES[4] = { 'A', 'P', 'R', 'V' };   // 41 50 52 56
+// Only in the local copy of an unfinished download: an operator started it. A reboot-resume reads it back (fastlane);
+// it is set back to APPROVAL_NOT before the download is finalized and is never sent. Not an approval.
+static const uint8_t  APPROVAL_OPERATOR[4] = { 'O', 'P', 'E', 'R' };
 
 // ---- LoRa protocol --------------------------------------------------------
 // The packet payload type is PAYLOAD_TYPE_OTA (0x0C), defined in src/Packet.h for the core dispatch.

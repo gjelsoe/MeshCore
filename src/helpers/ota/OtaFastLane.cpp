@@ -115,6 +115,9 @@ void OtaFastLane::finish(uint32_t now, const char* why) {
   if (_st == F_ACTIVE) {                        // blocks received on the lane
     uint32_t got = _have_at_check >= _lane_have0 ? _have_at_check - _lane_have0 : 0;
     log(now, LOG_BLOCKS, (uint8_t)(got > 255 ? 255 : got));
+    // The lane works, it was only cut short: a long transfer over a poor link must not run out of attempts. (Fewer
+    // blocks do not count: a stall and the way back cost about a minute, the main channel is no slower then.)
+    if (got >= FL_MIN_BLOCKS) _attempts = 0;
   }
   send(OTA_FL_DONE, _self, _peer);
   _dones = 1; _last_ms = now; _t0 = now; _done_why = why;
@@ -231,7 +234,7 @@ const char* OtaFastLane::why_not(uint32_t now, const OtaManager& m) const {
   if (_st != IDLE || m.fetchState() != OtaManager::FETCHING) return nullptr;
   if (!supported) return "this node type cannot switch its radio";
   if (!preset.active() || !preset.valid()) return "fastlane is off";
-  if (!m.operator_fetch()) return "automatic download";
+  if (!m.operator_started()) return "automatic download";
   if (m.blocksTotal() < m.blocksHave() + FL_MIN_BLOCKS) return "too few blocks left";
   if (!_tried_set || memcmp(_tried, m.fetchManifestId(), 4) != 0) return nullptr;
   if (_no_retry) return "ended for this download";

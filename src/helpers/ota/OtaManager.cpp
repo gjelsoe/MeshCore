@@ -1131,6 +1131,8 @@ void OtaManager::handleManifest(const uint8_t* m, uint16_t n) {
   if (!_fetch->write(0, hdr, 8) ||
       !_fetch->write(8, mf, mfl) ||
       !_fetch->write(total - 5, MOTA_TRAILER, 5)) { _fstate = FAILED; return; }
+  _resumed_op = false;
+  markOrigin(operator_fetch());     // (also replaces whatever the sender had in that field)
 
   _fflags = mf[MOTA_OFF_FLAGS];   // manifest flags (FULL/SIGNED) of the fetch in progress (auto-install gate)
   _fpoff = payload_off; _floff = leaves_off; _fpsize = payload_size; _fbc = bc; _fbs = bs;
@@ -1277,8 +1279,9 @@ bool OtaManager::resumeStaged(const uint8_t* want_mid, bool check_fit) {
   uint8_t tr[5];
   bool trailer_ok = _fetch->read(total - 5, tr, 5) && memcmp(tr, MOTA_TRAILER, 5) == 0;
   if (!trailer_ok) _fetch->write(total - 5, MOTA_TRAILER, 5);
-  _adopt_intact = trailer_ok && _have >= bc;
   _probe_refused = false;
+  _resumed_op = _fetch->can_hash_payload() && memcmp(m.approval, APPROVAL_OPERATOR, 4) == 0;
+  _adopt_intact = trailer_ok && _have >= bc && !_resumed_op;   // still marked: rebooted just before its finalize()
   if (_parked) unpark();
   _fver = m.fw_version; _ftrusted = false; _retrust = true;
   clearReassembly(); clearXSlots();
@@ -1354,8 +1357,15 @@ bool OtaManager::payloadHashOk() {
 
 // Every block is in. COMPLETE (finalize + re-seed) only if the leaves reproduce the root AND the payload
 // hashes to payload_hash; otherwise FAILED (a forged / corrupt container is never spread further).
+// The approval field is not used before the install, and the flash stores keep it in RAM between checkpoints: no extra
+// flash write. (Not in a folder store: that is the host's file, written over the serial link.)
+void OtaManager::markOrigin(bool op) {
+  if (_fetch->can_hash_payload()) _fetch->write(8 + MOTA_OFF_APPROVAL, op ? APPROVAL_OPERATOR : APPROVAL_NOT, 4);
+}
+
 void OtaManager::finishTransfer() {
   bool ok = true;
+  if (!_adopt_intact) markOrigin(false);
   if (_fbc * OTA_HASH_LEN <= sizeof(_scratch) && _fetch->read(_floff, _scratch, _fbc * OTA_HASH_LEN)) {
     uint8_t root[OTA_HASH_LEN]; merkle_root(root, _scratch, _fbc);
     ok = memcmp(root, _froot, OTA_HASH_LEN) == 0;
@@ -1394,7 +1404,7 @@ bool OtaManager::commitBlock(uint32_t idx, const uint8_t* buf) {
 void OtaManager::afterCommit(bool request_next) {
   // periodically persist progress (meta/leaf page + open payload) so a reboot can resume (no-op for RAM);
   // cadence is runtime-tunable via `ota config checkpoint <N>` (0 = never)
-  if (_checkpoint_blocks && _have % _checkpoint_blocks == 0) _fetch->checkpoint();
+  if (_checkpoint_blocks && _have % _checkpoint_blocks == 0) { markOrigin(operator_started()); _fetch->checkpoint(); }
   if (_have < _fbc) { if (request_next) submitRequest(); return; }
   finishTransfer();                                           // all blocks present
 }
@@ -1608,6 +1618,7 @@ void OtaManager::fetchRetryStep() {
 // Nobody has answered for about an hour: stop asking, keep what we have. Counted in unanswered requests, not in time,
 // so a node that waits for its own airtime does not give up.
 void OtaManager::park() {
+  markOrigin(operator_started());
   _fetch->checkpoint();
   clearReassembly(); clearXSlots(); _first_req_pending = false;
   memcpy(_park_mid, _fid, 4); _parked = true; _park_offered = _park_next = false; _fstate = PAUSED;

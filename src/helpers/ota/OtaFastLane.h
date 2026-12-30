@@ -45,7 +45,8 @@ namespace ota {
 #define FL_SEEDER_WAIT_MS    20000    // seeder: no PING within this -> back
 #define FL_IDLE_MS           30000    // no progress (fetcher) / no OTA traffic (seeder) -> back
 #define FL_RETRY_CAP_MS      6000     // fetcher on the lane: re-request a lost block at least this often
-#define FL_ATTEMPTS          3        // fetcher: fastlane attempts per transfer (a stall/lost contact is retried)
+#define FL_ATTEMPTS          3        // fetcher: fastlane attempts per transfer (a stall/lost contact is retried); one
+                                      // that brought FL_MIN_BLOCKS blocks or more gives them all back
 #define FL_RETRY_AFTER_MS    20000    // ... after this long back on the main channel
 #define FL_DIFFERS_RETRY_MS  300000UL // ... after FL_ATTEMPTS refusals in a row for different settings: ask this often
 #define FL_MAX_MS            600000UL // hard cap on the fastlane (10 min), like `tempradio`

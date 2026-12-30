@@ -79,6 +79,7 @@ where a section names a source file, that file is the authoritative reference fo
 | `OTA_HASH_LEN` | `8` | merkle digest length (sha2-256:8) |
 | `approval` = not approved | `FF FF FF FF` | erased NOR word |
 | `approval` = approved | `41 50 52 56` | `APRV` |
+| `approval` = not approved, started by an operator | `4F 50 45 52` | `OPER`: only in the local copy of an unfinished download (§8.12) |
 | `MFLAG_FULL` | `0x01` | flags bit0 |
 | `MFLAG_SIGNED` | `0x02` | flags bit1 |
 | `CODEC_FULL` / `_SEQUENTIAL` / `_INPLACE` | `0` / `1` / `2` | §5 |
@@ -817,6 +818,10 @@ On the lane the fetcher re-requests a lost block at least every 6 s (the stalled
 uncapped it doubled past the 30 s stall check after a few lost packets — seen on hardware). A stalled attempt,
 lost contact, an unconfirmed switch or an attempt without an ok offer (nobody answered, or only refusals) is
 retried after 20 s on the main channel, up to 3 attempts per transfer; a refused radio switch is not retried.
+An attempt that brought at least `FL_MIN_BLOCKS` (4) blocks gives all attempts back, so only attempts in a row that move
+little or nothing end the fastlane for a transfer. A download that an operator started also goes back to the lane when
+the fetcher rebooted in between: the unfinished copy in flash carries a mark (`OPER` in the `approval` field, written with
+each checkpoint, removed before the download is finalized, never sent). The consent to install is not kept.
 "Settings differ" uses up no attempt, as it may be corrected on the other node: after 3 such refusals in a row the
 fetcher asks every 5 min (`FL_DIFFERS_RETRY_MS`). Setting `ota config fastlane` on the fetcher, or starting the
 download again after it ended, gives new attempts at once. While a download runs beside the lane, `ota config
@@ -849,7 +854,7 @@ and its 10 % duty.
 | Transfer | seeder | serves as usual | 30 s without OTA traffic |
 | Done | fetcher | `FL_DONE` 3 times, 600 ms apart, then back | — |
 | Anything | both | | 10 minutes on the lane (`FL_MAX_MS`) |
-| Next attempt | fetcher | after 20 s on the main channel (`FL_RETRY_AFTER_MS`), max 3 attempts per transfer (`FL_ATTEMPTS`); different settings: no limit, every 5 min after the third | then the rest of the transfer stays on the main channel |
+| Next attempt | fetcher | after 20 s on the main channel (`FL_RETRY_AFTER_MS`), max 3 attempts per transfer (`FL_ATTEMPTS`, given back by an attempt that brought 4 blocks); different settings: no limit, every 5 min after the third | then the rest of the transfer stays on the main channel |
 
 Only one fetcher per seeder at a time, so the operator decides how many nodes leave the mesh at once. The radio
 switch is done by the role (`Mesh::otaFastLaneRadio`): repeater and room server; it is refused while

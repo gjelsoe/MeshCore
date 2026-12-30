@@ -2227,6 +2227,90 @@ TEST(OtaFastLane, ANewDownloadGetsNewAttempts) {
   EXPECT_TRUE(fl_until([&] { return r.ff.fl.state() == OtaFastLane::F_ACTIVE; }, 20));
 }
 
+// Deliver messages until the client has `want` blocks.
+static void fl_blocks(FlRig& r, uint32_t want) {
+  for (int g = 0; g < 5000 && r.client.blocksHave() < want; g++) {
+    if (g_q.empty()) { g_clk += 5000; r.client.set_clock(g_clk); r.client.loop(); continue; }
+    SimMsg m = std::move(g_q.front()); g_q.erase(g_q.begin());
+    m.dest->on_message(m.bytes.data(), (uint16_t)m.bytes.size());
+  }
+  g_q.clear();
+}
+
+// A tester's transfer ran half on the lane, the rest on the main channel: every stall used up one of the three
+// attempts, however many blocks the lane had brought.
+TEST(OtaFastLane, AnAttemptThatBroughtBlocksGivesTheAttemptsBack) {
+  for (uint32_t per_attempt : {4u, 1u}) {
+    FlRig r;
+    int lanes = 0;
+    while (lanes < 10 && r.client.blocksTotal() >= r.client.blocksHave() + FL_MIN_BLOCKS
+           && fl_until([&] { return r.ff.fl.state() == OtaFastLane::F_ACTIVE; }, 200)) {
+      lanes++;
+      fl_blocks(r, r.client.blocksHave() + per_attempt);
+      fl_step(80);                                 // then nothing for > FL_IDLE_MS
+      ASSERT_EQ(r.ff.ch, 0);
+    }
+    if (per_attempt == 4) {
+      EXPECT_GT(lanes, FL_ATTEMPTS);
+      EXPECT_LT(r.client.blocksTotal(), r.client.blocksHave() + FL_MIN_BLOCKS) << "the lane until the end";
+    } else {
+      EXPECT_EQ(lanes, FL_ATTEMPTS) << "a lane that hardly works is given up";
+    }
+  }
+}
+
+// The fetcher restarts in the middle: it goes on, and back to the lane, if an operator had started the download.
+TEST(OtaFastLane, ADownloadStartedByAnOperatorIsStillOneAfterAReboot) {
+  for (int how = 0; how < 3; how++) {              // 0 autofetch, 1 operator, 2 autofetch that was nudged later
+    FlRig r(how == 1);
+    r.client.set_checkpoint_blocks(1);
+    if (how == 2) { EXPECT_TRUE(r.client.oneshot(r.mid, true, true)); }
+    fl_blocks(r, 2);
+    ASSERT_EQ(r.client.fetchState(), OtaManager::FETCHING);
+    for (int boot = 0; boot < 2; boot++) {         // also after a second reboot
+      OtaManager again; SendTo to_server{&r.server};
+      again.begin(SIM_TARGET_ID, sim_send, &to_server);
+      again.set_fetch_store(&r.store); again.set_checkpoint_blocks(1);
+      ASSERT_TRUE(again.resumeStaged(nullptr));
+      ASSERT_EQ(again.fetchState(), OtaManager::FETCHING);
+      EXPECT_EQ(again.operator_started(), how != 0);
+      EXPECT_FALSE(again.operator_fetch()) << "no consent to install";
+      r.to_client.dest = &again;
+      if (boot == 0) {                             // one more block, so that a checkpoint is written
+        const uint32_t had = again.blocksHave();
+        for (int g = 0; g < 5000 && again.blocksHave() == had; g++) {
+          if (g_q.empty()) { g_clk += 5000; again.set_clock(g_clk); again.loop(); continue; }
+          SimMsg m = std::move(g_q.front()); g_q.erase(g_q.begin());
+          m.dest->on_message(m.bytes.data(), (uint16_t)m.bytes.size());
+        }
+        g_q.clear();
+        continue;
+      }
+      uint8_t idf[4] = {0xF0, 9, 9, 9};
+      r.ff.m = &again; r.ff.fl = OtaFastLane();
+      r.ff.fl.begin(fl_send, fl_radio, &r.ff, idf); r.ff.fl.supported = true; r.ff.fl.preset = eu_preset(); r.ff.ch = 0;
+      EXPECT_EQ(fl_until([&] { return r.ff.fl.state() == OtaFastLane::F_ACTIVE; }, 80), how != 0);
+      pump(again);
+      ASSERT_EQ(again.fetchState(), OtaManager::COMPLETE);
+      EXPECT_EQ(0, memcmp(r.store.data(), SIM_MOTA, SIM_MOTA_LEN)) << "no trace of the mark in the finished copy";
+      r.ff.m = &r.client;
+    }
+  }
+}
+
+// Rebooted between the checkpoint of the last block and finalize(): the mark goes then.
+TEST(OtaFastLane, AMarkLeftInACompleteCopyIsRemovedAtBoot) {
+  OtaStoreRam<4096> store;
+  ASSERT_TRUE(store.begin(SIM_MOTA_LEN));
+  ASSERT_TRUE(store.write(0, SIM_MOTA, SIM_MOTA_LEN));
+  ASSERT_TRUE(store.write(8 + MOTA_OFF_APPROVAL, APPROVAL_OPERATOR, 4));
+  OtaManager m; m.begin(SIM_TARGET_ID, sim_send, nullptr);
+  m.set_fetch_store(&store);
+  ASSERT_TRUE(m.resumeStaged(nullptr));
+  EXPECT_EQ(m.fetchState(), OtaManager::COMPLETE);
+  EXPECT_EQ(0, memcmp(store.data(), SIM_MOTA, SIM_MOTA_LEN));
+}
+
 TEST(OtaFastLane, SaysWhyItIsNotUsed) {
   { FlRig r(false); EXPECT_STREQ(r.ff.fl.why_not(g_fl_now, r.client), "automatic download"); }
   { FlRig r; r.ff.fl.preset = FastLanePreset(); EXPECT_STREQ(r.ff.fl.why_not(g_fl_now, r.client), "fastlane is off"); }

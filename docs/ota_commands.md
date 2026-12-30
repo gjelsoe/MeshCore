@@ -359,6 +359,7 @@ Examples for the EU: `869.475 125 7 5`, or `869.475 125 5 5` (faster, less range
 
 - Repeaters and room servers only. Both nodes need the same setting: compare the code, e.g. `[a3f1]`.
 - Used between direct neighbours for a transfer you start (`ota get`, `ota update`, a nudge), never by autofetch.
+- Interrupted, or the node restarted: it goes back there by itself, until three attempts in a row brought almost nothing.
 
 ### ota config region
 
