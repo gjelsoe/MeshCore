@@ -148,6 +148,10 @@ to keep a copy of the package, but it is not needed for the push.</p>
   <li>Click <b>Start serving</b>. The node now offers the update to the mesh.</li>
 </ol>
 <p>The progress bar shows how much of the update the mesh has read from this page so far.</p>
+<p><b>Stop serving</b> stops the transfer and the update requests; the USB connection stays open. A node that was
+fetching keeps what it has. Click <i>Start serving</i> to go on: the node continues where it left off, which can take
+a few minutes. Another node that already has the update can still pass it on. To make a node drop a download, run
+<code>ota cancel</code> on that node.</p>
 <p>The page checks that the node understood the commands that start serving and hand over the update. If the
 node missed one (for example because of stray characters on the USB line), the page sends it again by itself,
 and it re-attaches if the node reports that it stopped serving. The log tells you when this happens.</p>
@@ -174,7 +178,8 @@ via remote admin) when you want it installed.</div>
 <p>The request is a small message sent through the mesh. Because a message can be lost, the page repeats it (by
 default every 2 minutes, up to 5 times). With one node on the list it stops as soon as it sees the update being fetched. With several nodes it
 cannot see which one is fetching, so every node gets all its requests; a node that already has the update ignores
-them. You can change the numbers under <i>Retry settings</i>.</p>
+them. You can change the numbers under <i>Retry settings</i>. <b>Stop requests</b>
+only ends the repeats: a download that has started goes on (use <i>Stop serving</i> in step 2 to stop it).</p>
 <table>
   <thead><tr><th style="width:28%">State</th><th>Meaning</th></tr></thead>
   <tr><td>Queued</td><td>Waiting for its turn to be sent.</td></tr>
@@ -242,7 +247,8 @@ when the mesh is quiet. Updates that a node starts by itself (automatic download
 <p>The log shows what is happening in plain words: connecting, serving, each request sent and when the mesh
 starts fetching. Green lines are good news, red lines need your attention. <b>Copy</b> puts the whole log on
 the clipboard (handy for a bug report), <b>Clear</b> empties it.</p>
-<p>The field at the bottom sends a command to the USB node, for example <code>ota status</code>. To follow
+<p>The field at the bottom sends a command to the USB node, for example <code>ota status</code>. Arrow up and
+down bring back earlier commands, until the page is closed. To follow
 progress on the node being updated, ask that node (for example via remote admin in the app): <code>ota
 status</code> shows how far the download has come, such as <code>downloading 20/62</code>, and when it is ready or
 installing. If it shows <code>install held (autoinstall off)</code>, run <code>ota install</code> on it.</p>

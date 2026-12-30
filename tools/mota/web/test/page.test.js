@@ -120,6 +120,8 @@ const FAKE_SERIAL = () => {
       sendText(`  -> OK this node nudges ${h[1]} (${h[2] ? 'fetch' : 'fetch+install'}) up to 5 times, 120s apart, once it is hosting\r\n`);
       return;
     }
+    if (line === 'ota folder off') { sim.ready = false; sim.folderOff = (sim.folderOff || 0) + 1;
+      if (!cfg.muteOff) sendText('ota folder off\r\n  -> OK folder detached (still serving own fw)\r\n'); return; }
     if (line === 'ota folder on' && cfg.refuse) { sim.refused = (sim.refused || 0) + 1; sendText('ota folder on\r\n  -> Unknown command\r\n'); return; }
     if (line === 'ota folder on' && cfg.garble && !sim.garbledOnce) {          // stray bytes in the node's input garble the first one
       sim.garbledOnce = true; sim.folderOn = (sim.folderOn || 0) + 1;
@@ -246,6 +248,77 @@ async function secondPage(ctx) {
   assert.deepStrictEqual(errors, []);
 }
 
+// Stop serving (while requests run, unconfirmed, typed by hand, during a hand-over) and the command history.
+async function thirdPage(ctx) {
+  const page = await ctx.newPage(), errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(FAKE_SERIAL);
+  await page.goto(PAGE);
+  await page.evaluate(() => { Object.assign(window.__cfg, { garble: false, loseFirst: false, fetchAt: 1 }); });
+  await page.setInputFiles('#fw', path.join(D, 'mt_seq.mota')); await page.click('#build');
+  await page.click('#connect'); await page.waitForSelector('#serve:not([disabled])');
+  const off = (id) => page.isDisabled(id), text = (id) => page.textContent(id);
+  const start = async () => { await page.click('#serve'); await page.waitForFunction(() => window.__sim.ready, null, { timeout: 15000 });
+    await page.waitForSelector('#nudge:not([disabled])'); };
+  const isStopped = () => page.waitForSelector('#serve:not([disabled])', { timeout: 30000 });
+  assert(await off('#stopserve'), 'nothing to stop yet');
+
+  // a download runs and requests are still repeated (two targets)
+  await start(); assert(!await off('#stopserve'));
+  await page.fill('#targets', '693FAE0783D1\nAABBCCDDEEFF'); await page.click('#nudge');
+  await page.waitForFunction(() => window.__sim.fetched, null, { timeout: 15000 });
+  await page.click('#stopserve');
+  assert(await off('#stopnudge') && await off('#stopserve') && await off('#nudge') && await off('#serve'), 'locked while stopping');
+  const nudges = await page.evaluate(() => window.__sim.nudges.length);
+  await isStopped();
+  assert(await off('#stopserve') && await off('#nudge') && await off('#handover') && !await off('#cmd') && !await off('#disconnect'));
+  assert(/^Stopped; 1 of 1 blocks/.test(await text('#progtext')));
+  await page.waitForTimeout(2500);
+  assert.strictEqual(await page.evaluate(() => window.__sim.nudges.length), nudges, 'no request after the stop');
+  await start();
+  assert.strictEqual(await page.evaluate(() => document.querySelector('#progress').style.width), '100%', 'goes on counting');
+  console.log('ok    Stop serving ends requests and transfer, keeps the connection; Start serving goes on');
+
+  // typed by hand: the page notices
+  await page.fill('#cmd', 'ota folder off'); await page.press('#cmd', 'Enter'); await isStopped();
+  // the node never confirms: sent three times, then reported
+  await start(); await page.evaluate(() => { window.__cfg.muteOff = true; window.__sim.folderOff = 0; });
+  await page.click('#stopserve'); await isStopped();
+  assert.strictEqual(await page.evaluate(() => window.__sim.folderOff), 3);
+  assert(/did not confirm `ota folder off`/.test(await text('#log')));
+  await page.evaluate(() => { window.__cfg.muteOff = false; });
+  // the node reads without a pause, so the link is never quiet: the page stops answering
+  await start();
+  await page.evaluate(() => { const s = window.__sim; s.ready = false;
+    window.__busy = setInterval(() => s.say(new TextDecoder().decode(Uint8Array.from([0x4d, 0x53, 1, 1]))), 100); });
+  await page.click('#stopserve'); await page.waitForTimeout(3500);
+  const n = await page.evaluate(() => window.__sim.rx.length); await page.waitForTimeout(500);
+  assert.strictEqual(await page.evaluate(() => window.__sim.rx.length), n, 'no more replies');
+  await page.evaluate(() => { clearInterval(window.__busy); window.__sim.say('  -> OTA folder detached: the host stopped answering\r\n'); });
+  await isStopped(); assert(!/attaching again/.test(await text('#log')), 'not attached again');
+  console.log('ok    stopped by a typed `ota folder off`, without a confirmation, and on a busy link');
+
+  // hand-over: stopped halfway, and after the node has its own copy
+  await start(); await page.click('#handover'); await page.click('#stopserve'); await isStopped();
+  assert(/not handed over/.test(await text('#hostmsg')));
+  await start(); await page.click('#handover');
+  await page.waitForFunction(() => /disconnect this computer now/.test(document.querySelector('#hostmsg').textContent), null, { timeout: 60000 });
+  await page.click('#stopserve'); await isStopped(); assert(/ota host drop/.test(await text('#progtext')));
+  console.log('ok    Stop serving during and after a hand-over');
+
+  // command history
+  const val = () => page.inputValue('#cmd'), key = (k) => page.press('#cmd', k);
+  for (const c of ['ota status', 'ota ls', 'ota ls']) { await page.fill('#cmd', c); await key('Enter'); }
+  await page.fill('#cmd', 'half');
+  await key('ArrowUp'); assert.strictEqual(await val(), 'ota ls');
+  await key('ArrowUp'); assert.strictEqual(await val(), 'ota status', 'the same command twice is kept once');
+  await key('ArrowUp'); await key('ArrowUp'); assert.strictEqual(await val(), 'ota folder off', 'stays at the oldest');
+  for (let i = 0; i < 5; i++) await key('ArrowDown');
+  assert.strictEqual(await val(), 'half', 'back at the line being typed');
+  console.log('ok    arrow up / down in the command field');
+  assert.deepStrictEqual(errors, []);
+}
+
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ acceptDownloads: true });
@@ -355,7 +428,7 @@ async function secondPage(ctx) {
   assert(!overflow, 'horizontal scroll at phone width');
   await page.screenshot({ path: path.join(D, 'page.png'), fullPage: true });
   assert.deepStrictEqual(errors, [], 'page errors: ' + errors.join('; '));
-  await secondPage(ctx);
+  await Promise.all([secondPage(ctx), thirdPage(await browser.newContext())]);
   console.log('\nall passed');
   await browser.close();
 })().catch((e) => { console.error('FAIL', e.message); process.exit(1); });

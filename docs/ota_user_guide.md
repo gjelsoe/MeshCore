@@ -355,7 +355,7 @@ remote area.
    *Start serving* (the page sends `ota folder on`). The page answers the node's requests; your node then
    advertises those updates to neighbours, who can `ota get` them like any other.
 
-To stop, click *Disconnect* (the page sends `ota folder off`), or run `ota folder off` on the node. If the page is
+To stop, click *Stop serving* or *Disconnect* (the page sends `ota folder off`), or run `ota folder off` on the node. If the page is
 closed or the cable is pulled, the node stops offering the folder by itself within about a minute. `ota folder` on its own lists what your node is offering.
 
 ### Everyone helps share

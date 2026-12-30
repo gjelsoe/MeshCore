@@ -112,6 +112,7 @@
   const servable = (p) => p && p.m.blockCount <= C.MAX_SERVE_BLOCKS;
   /** What Start serving would do now: the package to serve, or null when there is nothing to do. */
   function nextToServe() {
+    if (stopping) return null;
     if (servable(pkg) && pkg !== live && !nudger && !handover) return pkg;
     return serving && attachFailed ? live : null;
   }
@@ -124,13 +125,14 @@
     $('serve').disabled = !conn || !nextToServe();
     $('serve').textContent = other && servable(pkg) ? 'Serve the new package' : 'Start serving';
     msg($('servenote'), !other ? '' : `The USB node still serves ${live.name}.` + (!servable(pkg) ? ' To send requests for it, build or choose the same package again.'
-      : nudger || handover ? ' Wait until the requests are sent (or click Stop) to switch to the new package.'
+      : nudger || handover ? ' Wait until the requests are sent (or click Stop requests) to switch to the new package.'
       : ' Click Serve the new package to switch; a node that is still fetching the old one then stops.'), 'warn');
     $('nudge').disabled = $('handover').disabled =              // not before the node confirmed the folder
-      !(conn && serving && !other && !attachFailed && !checked && live.m.signed) || !!nudger || !!handover;
+      !(conn && serving && !stopping && !other && !attachFailed && !checked && live.m.signed) || !!nudger || !!handover;
     const shown = pkg || live;                                // the key the nodes must trust for this package
     $('signerhint').textContent = shown && shown.m.signed ? C.toHex(shown.m.signer) : pubHex || '<your signing public key>';
     $('stopnudge').disabled = !nudger;
+    $('stopserve').disabled = !(conn && serving) || !!stopping;
     $('disconnect').disabled = !conn; $('connect').disabled = conn || !('serial' in navigator);
     $('cmd').disabled = $('send').disabled = !conn;
   }
@@ -219,6 +221,9 @@
   // ---- serial link ----
   let port = null, reader = null, writer = null, writeChain = Promise.resolve(), parser = null;
   let core = null, serving = false, nudger = null, tick = null, served = null, handover = null, hoTick = null;
+  let stopping = 0;              // Stop serving was clicked (when), until the node confirmed `ota folder off`
+  let stopped = null;            // the package that was being served when it was stopped: starting it again goes on counting
+  let hosted = null;             // the package the USB node holds itself after a hand-over
   let reattach = 0;                                           // automatic `ota folder on` after the node detached
   function write(bytes) { const w = writer; writeChain = writeChain.then(() => w && w.write(bytes)).catch(() => {}); return writeChain; }
   // Replies larger than the node's serial RX buffer are written in slices with a short pause: on ESP32-S3
@@ -254,6 +259,7 @@
   // arrives then is lost or cut in half. Write console lines only after the seeder traffic has been quiet.
   const QUIET_MS = 800;
   let lastReqAt = 0, consoleQ = [], linkTick = null, lastPump = 0;
+  const STOP_WAIT_MS = 3000;
   const SLEPT_MS = 120000;     // more than a hidden tab's throttled timers (about one per minute)
   const quiet = () => parser && !parser.inFrame && Date.now() - lastReqAt >= QUIET_MS;
   function queueLine(text) { consoleQ.push(text); pumpConsole(); }
@@ -263,6 +269,9 @@
     const now = Date.now(), slept = lastPump && now - lastPump > SLEPT_MS;
     lastPump = now;
     if (slept && serving && !checked) { log('This computer was asleep; attaching the folder again.'); folderOn(); return; }
+    // Not confirmed yet, perhaps because the link never got quiet enough for the command: stop answering. The node
+    // then gives up its reads, which leaves room for the command (and it detaches the folder by itself).
+    if (stopping && now - stopping > STOP_WAIT_MS) core = null;
     if (!writer || !quiet()) return;
     if (consoleQ.length) { writeLine(consoleQ.shift()); return; }
     if (checked) {
@@ -274,7 +283,37 @@
   // `ota folder on` is checked: re-sent if the node did not take it, reported if it never does.
   let checked = null;
   function folderOn() { checked = new C.CheckedCommand({ text: 'ota folder on', ok: /OK folder attached/ }); pumpConsole(); refresh(); }
+  // Stop serving: `ota folder off`, checked the same way. The page goes on answering until the node confirms it, so
+  // the command does not get lost in a read that waits for its reply.
+  function stopServing() {
+    if (nudger) { log('Stopped sending requests.'); stopNudging(); }
+    if (handover) {
+      const has = handover.state === 'hosting';
+      endHandover();
+      msg($('hostmsg'), has ? 'Stopped before all requests were handed over. The USB node has the update.'
+        : 'Stopped before the USB node had the whole update; it was not handed over.', 'warn');
+    }
+    stopping = Date.now();
+    checked = new C.CheckedCommand({ text: 'ota folder off', ok: /OK folder detached/ });
+    $('progtext').textContent = 'Stopping…';
+    pumpConsole(); refresh();
+  }
+  $('stopserve').addEventListener('click', stopServing);
+  /** The node no longer offers the folder (or does not answer: then it notices by itself that we are silent). */
+  function servingStopped(confirmed) {
+    if (nudger) stopNudging();
+    if (handover) { endHandover(); msg($('hostmsg'), ''); }
+    const n = served.size, all = live.m.blockCount, held = hosted && C.equal(hosted.bytes, live.bytes);
+    $('progress').style.width = Math.round(100 * n / all) + '%';
+    $('progtext').textContent = `Stopped; ${n} of ${all} blocks were read by the mesh.`
+      + (held ? ' The USB node has its own copy and still serves it: `ota host drop` on that node ends that.'
+        : ' A node that was fetching keeps what it has and goes on when the update is served again.');
+    if (confirmed) log('Stopped serving.', 'ok');
+    else log('The USB node did not confirm `ota folder off`. This page no longer answers it, so it stops offering the update by itself within about a minute.', 'err');
+    stopped = live; stopping = 0; checked = null; serving = false; core = null; live = null; attachFailed = false; refresh();
+  }
   function checkedFailed() {
+    if (stopping) { servingStopped(false); return; }
     log('The USB node did not accept `ota folder on`. Check that it runs OTA firmware with folder support, then click Start serving again.', 'err');
     checked = null; attachFailed = true; refresh();
   }
@@ -311,13 +350,14 @@
       // We are evidently back, so attach again — a few times at most, then leave it to the user.
       if (checked) {
         const r = checked.onLine(ev.text, Date.now());
-        if (r === 'ok') { checked = null; refresh(); }
+        if (r === 'ok') { checked = null; if (stopping) servingStopped(true); else refresh(); }
         else if (r === 'retry') log('The USB node did not take the command (stray bytes in its input); sending it again.', 'err');
         else if (r === 'failed') checkedFailed();
-      }
+      } else if (serving && /OK folder detached/.test(ev.text)) servingStopped(true);   // typed by the user
       if (attachFailed && serving && /OK folder attached/.test(ev.text)) { attachFailed = false; refresh(); }   // a late answer
       if (serving && /OTA folder detached/.test(ev.text)) {
-        if (reattach++ < 3) { log('The USB node had stopped serving (no reply from this page); attaching again.', 'err'); folderOn(); }
+        if (stopping) servingStopped(true);
+        else if (reattach++ < 3) { log('The USB node had stopped serving (no reply from this page); attaching again.', 'err'); folderOn(); }
         else {
           log('The USB node keeps detaching the folder. Check the USB connection, then click Start serving again.', 'err');
           attachFailed = true; refresh();
@@ -342,6 +382,7 @@
     if (ev.op === S.OP_READ && r[0] === S.OK) trackRead(ev.args);
   }
   function trackRead(args) {
+    if (stopping) return;
     const off = args[1] | (args[2] << 8) | (args[3] << 16) | (args[4] << 24), len = args[5] | (args[6] << 8), m = live.m;
     if (handover && (handover.state === 'sent' || handover.state === 'importing')) {   // the USB node copying it
       handover.onRead(off, len, Date.now());
@@ -373,8 +414,11 @@
   $('serve').addEventListener('click', async () => {
     const next = nextToServe(); if (!next) return;
     if (!serving || next !== live) {
-      live = next; core = new C.SeederCore([live.bytes]); served = new Set(); lastBlockAt = 0; resetStats(); showStats();
-      $('progress').style.width = '0%'; $('progtext').textContent = 'Serving; waiting for the mesh to ask for blocks.';
+      const again = !serving && stopped && C.equal(stopped.bytes, next.bytes);     // stopped, now goes on: keep the count
+      live = next; core = new C.SeederCore([live.bytes]); stopped = null;
+      if (!again) { served = new Set(); lastBlockAt = 0; resetStats(); $('progress').style.width = '0%'; }
+      showStats();
+      $('progtext').textContent = 'Serving; waiting for the mesh to ask for blocks.';
       msg($('hostmsg'), '');
     }
     serving = true; attachFailed = false; reattach = 0;
@@ -428,11 +472,11 @@
       if (line) writeLine(line, handover.tries > 1 && !line.startsWith('ota host nudge'));   // re-sent start line
     }
     if (handover.state === 'hosting' || handover.state === 'done') {
+      hosted = live;
       $('progress').style.width = '100%';
       $('progtext').textContent = 'The USB node holds the update and serves it to the mesh.';
     }
     if (!handover.finished) return;
-    clearInterval(hoTick); hoTick = null;
     if (handover.state === 'done') {
       const n = handover.t.length, ok = handover.t.filter((t) => t.confirmed).length;
       const text = 'Done: the USB node keeps the update and serves it' + (n ? ` and requests it on ${ok} of ${n} node(s) itself` : '')
@@ -441,8 +485,9 @@
     } else {
       log(handover.error, 'err'); msg($('hostmsg'), handover.error, 'err');
     }
-    handover = null; refresh();
+    endHandover(); refresh();
   }
+  function endHandover() { clearInterval(hoTick); hoTick = null; handover = null; }
   function renderTargets() {
     if (!nudger) return;
     const tb = $('ttable').querySelector('tbody'); tb.innerHTML = '';
@@ -458,11 +503,10 @@
   async function disconnect() {
     const p = port;
     if (nudger) stopNudging();
-    checked = null;
+    checked = null; stopping = 0; stopped = hosted = null;
     if (handover) {                                         // disconnected mid-copy: the node gives up by itself
-      clearInterval(hoTick); hoTick = null;
       if (handover.state !== 'hosting') msg($('hostmsg'), 'Disconnected before the USB node had the whole update; it was not handed over.', 'warn');
-      handover = null;
+      endHandover();
     }
     clearInterval(linkTick); linkTick = null; consoleQ = [];
     if (serving && writer) {
@@ -486,8 +530,28 @@
     if (serving && writer) writer.write(new TextEncoder().encode('\rota folder off\r\n')).catch(() => {});
   });
 
-  function sendCmd() { const v = $('cmd').value.trim(); if (!v || !writer) return; queueLine(v); $('cmd').value = ''; }
+  // Command history: arrow up / down, like a terminal. Only in memory, never stored: a command can hold a password.
+  const history = []; let histPos = 0, draft = '';             // histPos === history.length: the line being typed
+  function sendCmd() {
+    const v = $('cmd').value.trim(); if (!v || !writer) return;
+    queueLine(v); $('cmd').value = '';
+    if (history[history.length - 1] !== v) history.push(v);
+    if (history.length > 100) history.shift();
+    histPos = history.length; draft = '';
+  }
+  function browseHistory(step) {
+    const to = histPos + step, el = $('cmd');
+    if (to < 0 || to > history.length) return;
+    if (histPos === history.length) draft = el.value;
+    histPos = to; el.value = to === history.length ? draft : history[to];
+    el.setSelectionRange(el.value.length, el.value.length);
+  }
   $('send').addEventListener('click', sendCmd);
-  $('cmd').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendCmd(); });
+  $('cmd').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') sendCmd();
+    else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault(); browseHistory(e.key === 'ArrowUp' ? -1 : 1);
+    }
+  });
   refresh();
 })();

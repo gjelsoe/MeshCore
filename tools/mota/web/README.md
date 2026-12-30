@@ -19,11 +19,14 @@ It does what vk496's `motatool build` + `motatool serve --nudge` do for format 2
    nRF52 repeaters and sensors whose bootloader shows `codecs=0x34`; the node only installs it on `ota install`.
 2. **Repeater on USB** — connect any node running OTA firmware; *Start serving* sends `ota folder on` and the
    page answers its `mota-seeder` requests, so the node relays the package to the mesh. A package built while serving is offered with *Serve the new
-   package*; until then requests, hand-over and progress stay on the served one.
+   package*; until then requests, hand-over and progress stay on the served one. *Stop serving* ends
+   the requests and the transfer (`ota folder off`, checked) and keeps the connection; *Start serving* goes on.
 3. **Nodes to update** — paste public keys (full or ≥ 12 hex chars). The page sends `ota nudge <key> <mid>` on the
    node's console, re-sends until the node confirms (`OK nudged`) and repeats it (5 times, 2 minutes apart). With one
    target it stops when the mesh starts fetching blocks; with several it cannot see which node fetches, so all get
-   every request.
+   every request. *Stop requests* only ends the repeats, not a transfer.
+
+Arrow up / down in the console field brings back earlier commands (kept in memory until the page closes).
 
 Each target acts only if it was set up once with `ota key add <your signer public key>` and
 `ota config push trusted` (and installs by itself only with `ota config autoinstall trusted`; with `off` it

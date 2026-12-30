@@ -139,6 +139,13 @@ Not yet verified on hardware: more than two fetchers, and several holders of the
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
 
+## Push page: Stop serving, command history 2026-12-30 (browser-tested against a simulated node only)
+
+- *Stop serving* sends `ota folder off` as a `CheckedCommand` and answers reads until it is confirmed; after 3 s it stops
+  answering, so a link that is never quiet cannot block it. A typed `ota folder off` has the same effect on the page.
+- A hand-over in progress ends too: the node's copy fails because its reads fail. A finished one is left alone (`ota host drop`).
+- The command history is not stored (a command can hold a password).
+
 ## Fastlane: new attempts after a corrected setting 2026-12-29 (host-tested only)
 
 - Seen on hardware: SF5 on the fetcher, SF7 on the seeder. The 3 attempts went to "settings differ" and correcting the
