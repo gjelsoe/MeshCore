@@ -181,7 +181,8 @@ protected:
    */
   virtual void onOtaRecv(Packet* packet) { }
 
-  /** \returns  max OTA flood reach in hops — accept up to N, relay while < N (0=direct). `ota config hops`. */
+  /** \returns  max OTA flood reach in hops — accept up to N, relay while < N (0=direct: own packets go
+   *            zero-hop as well). `ota config hops`. */
   virtual uint8_t getOtaHopLimit() const;
 
   /**

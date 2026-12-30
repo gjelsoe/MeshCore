@@ -985,7 +985,11 @@ Packet* Mesh::createOtaPacket(const uint8_t* data, size_t len) {
 void Mesh::sendOtaFlood(Packet* packet, uint32_t delay_millis) {
   packet->header &= ~PH_ROUTE_MASK;
   const ota::OtaRegion& rg = ota::ota_ctx().region;
-  if (rg.active()) {
+  if (getOtaHopLimit() == 0) {
+    // `ota config hops 0`: send zero-hop. Every relay goes by its OWN hop limit, so a flood from here would still
+    // be passed on by neighbours with a higher one. Receivers process it as usual; no region needed (not relayed).
+    packet->header |= ROUTE_TYPE_DIRECT;
+  } else if (rg.active()) {
     // `ota config region`: scoped like any other region flood, so repeaters that only relay scoped floods
     // pass it on (relays keep the code). Same code as RegionMap + TransportKey give for that region.
     TransportKey k;

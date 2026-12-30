@@ -395,7 +395,9 @@ Message types:
   fragment it has.
 - **Hop limit + duty cycle:** OTA floods accumulate one path-hash per relay (the mesh's flood routing). A
   node *accepts* a packet only if it arrived within `ota config hops` hops (default 3; `0` = direct only)
-  and *relays* it only while still under that limit, appending its own hash. Relays are lowest-priority and
+  and *relays* it only while still under that limit, appending its own hash. The limit is not in the packet: each
+  relay uses its own. A node with `hops 0` therefore sends its own OTA packets zero-hop (`ROUTE_TYPE_DIRECT`, empty
+  path, no region code), which no node relays. Relays are lowest-priority and
   are skipped when the packet pool runs low (the source retries), so heavy OTA can never monopolise a
   repeater's RAM or starve real traffic.
 

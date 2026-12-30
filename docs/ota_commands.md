@@ -320,7 +320,11 @@ installed by itself.
 
 **Usage:** `ota config hops <0..8>`
 
-How many repeater hops OTA may travel. `0` = direct neighbours only, nothing is relayed.
+How many repeater hops OTA may travel. `0` = direct neighbours only: this node relays nothing, and no node relays
+what this node sends. Packets from other nodes follow their own setting, so set `0` on both the sender and the
+receiver to keep a transfer between them.
+
+With `1` or more, each repeater uses its own `hops` to decide whether to relay.
 
 ### ota config advert
 

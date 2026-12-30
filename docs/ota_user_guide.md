@@ -216,7 +216,8 @@ ota config advert 0             # disable periodic re-advertise (still advertise
                                 # a neighbour that has just booted)
 
 ota config hops 3               # how far OTA travels: accept from / relay up to N repeater hops (default 3)
-ota config hops 0               # only exchange OTA with directly-connected nodes (never relay)
+ota config hops 0               # only exchange OTA with directly-connected nodes (never relay, and other nodes
+                                # do not relay what this node sends; set it on both ends of a transfer)
 
 ota config push trusted         # let an operator push ONE update to this node by name (see below)
 ota config push off             # ignore such requests (default)

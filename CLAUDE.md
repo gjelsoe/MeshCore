@@ -139,6 +139,13 @@ Not yet verified on hardware: more than two fetchers, and several holders of the
 codec 4 install with the new bootloader; high staging with a delta > 86 KB on nRF52; everything in "Changes
 2026-12-23" below.
 
+## `ota config hops 0` also covers own packets 2026-12-30 (host-tested only)
+
+- Each relay goes by its own `hops`, so a node with 0 still had its OTA relayed by neighbours with the default 3.
+  `sendOtaFlood()` now sends zero-hop (direct, empty path) when the limit is 0. Older OTA firmware receives this
+  as usual and does not relay it, so only the node with `hops 0` needs the fix.
+- Answers from a neighbour with `hops` > 0 are still floods. With `hops` >= 1 each relay's own limit still decides.
+
 ## Push page: Stop serving, command history 2026-12-30 (browser-tested against a simulated node only)
 
 - *Stop serving* sends `ota folder off` as a `CheckedCommand` and answers reads until it is confirmed; after 3 s it stops
